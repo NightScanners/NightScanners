@@ -34,11 +34,10 @@ def status(state,**kw):
     public_link={k:v for k,v in link.items() if k not in ("token_hash","profile_hash")}
     atomic_json(STATUS,dict(version=VERSION,state=state,time=utc(),network=public_link,**kw))
 def motion(gray,bg,threshold):
-    diff=cv2.absdiff(gray,cv2.convertScaleAbs(bg))
-    mask=cv2.threshold(diff,threshold,255,cv2.THRESH_BINARY)[1]
-    # Reject global changes such as exposure adjustments.
-    fraction=cv2.countNonZero(mask)/mask.size
-    if fraction>.10:return None
+    diff=gray.astype(np.float32)-bg
+    med=float(np.median(diff));noise=max(1.,float(np.median(np.abs(diff-med)))*1.4826)
+    if abs(med)>8 or float((np.abs(diff-med)>max(threshold,5*noise)).mean())>.10:return None
+    mask=((diff-med)>max(threshold,5*noise)).astype(np.uint8)*255
     n,labels,stats,centers=cv2.connectedComponentsWithStats(mask,8)
     candidates=[]
     for i in range(1,n):
@@ -79,7 +78,14 @@ def save_event(frames,c,first,center,duration,aspect,calibration,samples=None):
         metadata["image_track"]=(samples or [])[:40]
         atomic_json(tmp/"event.json",metadata)
         tmp.rename(dst)
-        if c["share"] and c["token"]:
+        metrics=metadata["motion_metrics"]
+        vetted=(metrics.get("screening")=="compact_moving_source" and
+                metrics.get("sample_count",0)>=4 and metrics.get("linearity",0)>=.65 and
+                metrics.get("displacement_px",0)>=3 and metrics.get("global_change_fraction",1)<=.3)
+        if c["share"] and c["token"] and not vetted:
+            metadata["metadata_delivery"]="local only; insufficient compact track"
+            atomic_json(dst/"event.json",metadata)
+        if c["share"] and c["token"] and vetted:
             body={"event_id":ident,"observed_at":first,"duration_seconds":min(duration,600),"image_metrics":metadata["motion_metrics"]}
             obs=dict(body)
             if c.get("auto_calibrate") and calibration:
