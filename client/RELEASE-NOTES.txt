@@ -1,0 +1,6 @@
+NightScanners station software
+SPDX-License-Identifier: MPL-2.0
+
+Extracted directly from nightscanners-client-0.6.0-alpha.tar.gz. Dependencies are identified in the original imports and any included requirements.txt.
+
+NightScanners-authored source files in this archive are offered under MPL-2.0. External dependencies and system components retain their respective licenses. Original source bytes are preserved.

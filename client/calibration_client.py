@@ -1,0 +1,110 @@
+import time, math, hashlib, secrets, threading, collections, queue
+from datetime import datetime, timezone
+import cv2
+import numpy as np
+from common import config,send,ROOT,atomic_json
+from star_extract import extract_stars,gray_frame,coarse_scene,scene_changed,STACK_COUNT,STACK_INTERVAL
+class Calibration:
+    def __init__(self):
+        self.key=secrets.token_hex(16);self.frames=[];self.last_frame=0.;self.next_attempt=0.
+        self.pending=queue.Queue(maxsize=1);self.solution=None;self.active=True
+        self.status={"state":"waiting for stars"};self.dim=None;self.scene=None;self.reference=None;self.solve_reference=None;self.last_scene_check=0.;self.first_capture=None
+        self.worker=threading.Thread(target=self._work,daemon=True);self.worker.start()
+    def close(self):
+        self.active=False;self.solution=None
+    def invalidate(self,reason):
+        self.solution=None;self.key=secrets.token_hex(16);self.frames=[];self.next_attempt=time.monotonic()+10;self.scene=None;self.reference=None;self.solve_reference=None;self.first_capture=None
+        self.status={"state":reason}
+    def sample(self,raw,c,clock_ok):
+        if not(c["share"] and c["token"] and c.get("auto_calibrate",True)):
+            self.solution=None;self.frames=[];self.status={"state":"automatic calibration off"};return
+        t=time.monotonic()
+        h,w=raw.shape[:2]
+        width=min(w,640);height=round(h*width/w)
+        if height<180 or width<240:
+            self.status={"state":"camera resolution too low"};self.next_attempt=t+60;return
+        if self.dim!=(width,height):
+            self.invalidate("camera dimensions changed");self.dim=(width,height);self.next_attempt=t
+        check_reference=self.reference if self.solution is not None else self.solve_reference
+        if t-self.last_scene_check>=2 and check_reference is not None:
+            self.last_scene_check=t
+            small=coarse_scene(gray_frame(raw))
+            if scene_changed(check_reference,small):
+                self.invalidate("scene changed; recalibration required");return
+        if t<self.next_attempt or t-self.last_frame<STACK_INTERVAL:return
+        if not self.frames and not clock_ok():
+            self.status={"state":"waiting for synchronized UTC clock"};self.next_attempt=t+60;return
+        gray=gray_frame(cv2.resize(raw,(width,height),interpolation=cv2.INTER_AREA))
+        small=coarse_scene(gray)
+        if self.scene is not None and scene_changed(self.scene,small):
+            self.invalidate("camera or brightness changed during star stack");return
+        self.last_frame=t
+        now=datetime.now(timezone.utc)
+        if not self.frames:
+            self.scene=small;self.first_capture=now
+        self.frames.append(gray)
+        if len(self.frames)<STACK_COUNT:
+            self.status={"state":"stacking sky frames","frames":len(self.frames),"target_frames":STACK_COUNT};return
+        captured=self.first_capture+(now-self.first_capture)/2
+        frames,self.frames=self.frames,[]
+        reference=self.scene
+        self.scene=None;self.first_capture=None
+        if not clock_ok():
+            self.status={"state":"waiting for synchronized UTC clock"};self.next_attempt=t+60;return
+        if self.pending.full():
+            self.next_attempt=t+60;return
+        self.next_attempt=t+480
+        self.solve_reference=reference
+        self.pending.put_nowait((self.key,c["token"],{"width":width,"height":height,"camera_key":self.key,"captured_at":captured.isoformat()},frames,reference))
+        self.status={"state":"analyzing stacked sky frames","frames":STACK_COUNT}
+    def _work(self):
+        while self.active:
+            try:key,token,body,frames,reference=self.pending.get(timeout=2)
+            except queue.Empty:continue
+            try:
+                stars,diagnostics=extract_stars(frames,diagnostics=True)
+            except Exception:
+                if self.active and key==self.key:
+                    self.status={"state":"star extraction failed"};self.next_attempt=time.monotonic()+90;self.solve_reference=None
+                self.pending.task_done();continue
+            del frames
+            if not self.active or self.key!=key:
+                self.pending.task_done();continue
+            if len(stars)<12:
+                self.status={"state":"not enough persistent star candidates",**diagnostics};self.solve_reference=None
+                self.next_attempt=time.monotonic()+90
+                self.pending.task_done();continue
+            body["stars"]=stars
+            self.status={"state":"submitting compact star candidates",**diagnostics}
+            reply=send("calibrations",token,body)
+            ident=reply.get("id")
+            if ident:
+                for _ in range(18):
+                    if not self.active or self.key!=key:break
+                    time.sleep(4)
+                    reply=send("calibrations/"+str(int(ident)),token,None)
+                    if reply.get("state") in ("solved","failed") or reply.get("error"):break
+            if self.active and key==self.key:
+                self.solve_reference=None
+                r=reply.get("result")
+                if reply.get("state")=="solved" and reply.get("camera_key")==key and isinstance(r,dict):
+                    self.solution=dict(r,id=int(ident),camera_key=key);self.reference=reference
+                    self.status={"state":"star-calibrated","solution":self.solution,**diagnostics}
+                else:
+                    self.solution=None;self.status={"state":"calibration not solved","detail":reply.get("error") or reply.get("state") or "no response",**diagnostics}
+                    self.next_attempt=min(self.next_attempt,time.monotonic()+330)
+            self.pending.task_done()
+    def event_solution(self,first):
+        s=self.solution
+        if not s:return None
+        try:
+            age=abs((datetime.fromisoformat(first)-datetime.fromisoformat(s["captured_at"])).total_seconds())
+            if age>900 or s["camera_key"]!=self.key:return None
+            return dict(s)
+        except (ValueError,KeyError,TypeError):return None
+    def snapshot(self):
+        result=dict(self.status)
+        if result.get("state")=="star-calibrated":
+            if not self.event_solution(datetime.now(timezone.utc).isoformat()):return {"state":"calibration expired; waiting for new stars"}
+        return result
+
