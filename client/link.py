@@ -79,7 +79,17 @@ def cycle():
     if cs=="scanning":
         st=read_json(STATUS,{}) or {}
         if isinstance(st.get("camera_profile"),dict):body["camera_diagnostics"]=st["camera_profile"]
+    pending=[]
+    for receipt in sorted((ROOT/"storm-recordings").glob("storm-*.receipt")):
+        if time.time()-receipt.stat().st_mtime>2*86400:
+            receipt.unlink(missing_ok=True);continue
+        row=read_json(receipt,None)
+        if isinstance(row,list) and len(row)==3:pending.append((receipt,row))
+        if len(pending)>=64:break
+    if pending:body["storm_receipts"]=[r for _,r in pending]
     r=send("device/telemetry",c["token"],body)
+    if r.get("ok") and r.get("storm_receipts_ack"):
+        for path,_ in pending:path.unlink(missing_ok=True)
     if not r.get("ok"):
         link_state(state="connection retry",detail=str(r.get("error","no response")),station_id=previous.get("station_id"),token_hash=previous.get("token_hash"),profile_hash=previous.get("profile_hash"),claimed=previous.get("claimed",False));return 30
     now=time.monotonic()

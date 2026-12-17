@@ -279,13 +279,20 @@ class StormVideo:
         if shutil.disk_usage(self.folder).free<=256*1024**2:raise OSError("storage full")
 
     def write(self):
-        out=None;path=None;sequence=None;first=0
+        out=None;path=None;sequence=None;first=last=0;count=wall_start=0
         def finish():
             nonlocal out,path
             if out is not None:
                 out.release();out=None
                 if path.is_file() and path.stat().st_size>0:
-                    path.rename(self.folder/path.name[1:])
+                    dest=self.folder/path.name[1:]
+                    path.rename(dest)
+                    if count>=2 and last>first:
+                        check=cv2.VideoCapture(str(dest))
+                        try:
+                            if check.isOpened() and check.read()[0] and int(check.get(cv2.CAP_PROP_FRAME_COUNT))==count:
+                                atomic_json(dest.with_suffix(".receipt"),[wall_start,wall_start+round((last-first)*1000),count])
+                        finally:check.release()
                 path=None
         try:
             while True:
@@ -295,14 +302,14 @@ class StormVideo:
                 if item is None:break
                 seq,when,frame,fps=item
                 try:
-                    if out is None or sequence!=seq or when-first>=8:
+                    if out is None or sequence!=seq or when-first>=8 or when-last>2:
                         finish();self.prune()
-                        first=when;sequence=seq
+                        first=when;sequence=seq;count=0;wall_start=round((time.time()-time.monotonic()+when)*1000)
                         stamp=datetime.fromtimestamp(time.time()-(time.monotonic()-when),timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
                         path=self.folder/(".storm-"+stamp+".avi")
                         out=cv2.VideoWriter(str(path),cv2.VideoWriter_fourcc(*"MJPG"),max(1,min(30,fps)),(frame.shape[1],frame.shape[0]))
                         if not out.isOpened():out=None;raise OSError("video encoder unavailable")
-                    out.write(frame);self.error=""
+                    out.write(frame);count+=1;last=when;self.error=""
                 except (OSError,cv2.error) as e:
                     self.error=str(e)[:90];finish()
         finally:finish()
