@@ -4,7 +4,7 @@ ROOT=Path("/var/lib/nightscanners")
 CONFIG=ROOT/"config.json"
 STATUS=ROOT/"status.json"
 EVENTS=ROOT/"events"
-VERSION="0.3.0-alpha"
+VERSION="0.4.0-alpha"
 DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"calibrated":False,"token":"","quota_mb":1024}
 def read_json(path,default=None):
     try:return json.loads(path.read_text())

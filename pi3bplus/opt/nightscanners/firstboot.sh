@@ -62,6 +62,10 @@ rm -f "$boot/userconf" "$boot/userconf.txt"
 touch "$marker"
 sync
 printf '\nAccount created: %s\n' "$name"
+read -r -p "Set up Wi-Fi now? [Y/n] " wifi_answer || wifi_answer=n
+case "$wifi_answer" in n|N|no|NO) echo "Wi-Fi setup skipped. Run nightscanners-wifi after login.";; *)
+    /opt/nightscanners/wifi-setup.sh || echo "Wi-Fi setup not completed. Run nightscanners-wifi after login.";;
+esac
 read -r -p "Enable SSH for setup from your computer? [y/N] " ssh_answer || ssh_answer=""
 case "$ssh_answer" in y|Y|yes|YES) systemctl enable --now ssh.service || echo "SSH setup failed; enable with raspi-config after login.";; esac
 # The user may complete scanner settings now or later after logging in.
@@ -73,5 +77,5 @@ case "$scanner_answer" in n|N|no|NO) ;; *)
     fi;;
 esac
 printf '\nLog in as %s with the password you just chose.\n' "$name"
-printf 'Run nightscanners-setup to configure the camera; nightscanners-status for reporting status.\n'
+printf 'Run nightscanners-wifi for networking, nightscanners-setup for the camera, or nightscanners-status for reporting status.\n'
 

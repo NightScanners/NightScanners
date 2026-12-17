@@ -1,17 +1,17 @@
-NIGHTSCANNERS 0.3.0-alpha — Raspberry Pi 3B+
+NIGHTSCANNERS 0.4.0-alpha — Raspberry Pi 3B+
 ================================================
 This image is a developer hardware-test release built on Raspberry Pi OS Lite.
 It contains no default password, shared device token, or private server key.
 
 1. Flash the .img with Raspberry Pi Imager: Pi 3B+, Use custom, 16 GB+ card.
    WARNING: Flashing erases the selected microSD card. Verify SHA-256 before writing.
-2. Attach an HDMI monitor, USB keyboard, USB webcam, Ethernet and reliable power.
+2. Attach an HDMI monitor, USB keyboard, USB webcam and reliable power. Ethernet is optional.
    If Imager offered personalization, use that account. Otherwise the first boot
    opens a visible account creation prompt on the main console (tty1).
-   Choose your username and password; optionally enable SSH. No default password.
+   Choose your username and password. Then choose Wi-Fi setup, enter your actual\n   two-letter country code, select your network, and enter its password in\n   NetworkManager. Once connected, leave the menu and optionally enable SSH.\n   No default password is supplied. Imager-customized or headless accounts\n   can configure Wi-Fi later using nightscanners-wifi.
 3. Follow the station setup prompts or log in and run:
         nightscanners-setup
-   For Wi-Fi, run sudo nmtui or sudo raspi-config. Ethernet is simplest.
+   To change Wi-Fi or retry a connection, run nightscanners-wifi.\n   The saved NetworkManager Wi-Fi profile reconnects after reboot. For hidden\n   networks use sudo nmtui and Edit a connection. A Wi-Fi password is not\n   transmitted to NightScanners.
    Point the webcam at sky only, about 60 degrees above the horizon, and enable
    local scanning. Opt in to reporting if desired; provide station name, country,
    and optional private latitude/longitude for automatic star calibration.

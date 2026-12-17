@@ -21,7 +21,7 @@ def configure():
     c=config()
     print("\n=== NightScanners station setup ===")
     print("No account or shared password is needed to enroll the camera.")
-    print("Use Ethernet or configure Wi-Fi with sudo nmtui after login.")
+    print("Use Ethernet or run nightscanners-wifi after login to configure your wireless connection.")
     print("Aim at the sky, away from private property, roughly 60 degrees above the horizon.")
     devices=sorted(str(p) for p in Path("/dev").glob("video*") if re.fullmatch(r"video[0-9]+",p.name))
     if devices:print("Detected camera devices:",", ".join(devices))
