@@ -38,10 +38,18 @@ def clamp(v,c):
     lo,hi=c.get("min",0),c.get("max",1)
     step=max(1,c.get("step",1))
     return max(lo,min(hi,lo+round((v-lo)/step)*step))
+def daylight_exposure(value, minimum, maximum, step, mean, p95, sat):
+    """Bounded correction for clipped daylight images on supported cameras."""
+    if sat>.08 or mean>180:
+        return max(minimum,min(maximum,value*.65))
+    if mean<45 and p95<130:
+        return min(maximum,max(minimum,value+step,value*1.35))
+    return max(minimum,min(maximum,value))
+
 class AutoCamera:
     def __init__(self,c):
         self.c=c;self.device=c["device"];self.active=True;self.last=0.;self.mode=None
-        self.q=queue.Queue(maxsize=1);self.state={"mode":"initializing"};self.last_change=0.
+        self.q=queue.Queue(maxsize=1);self.state={"mode":"initializing"};self.last_change=0.;self.day_clipped=0;self.day_manual=False
         self.thread=threading.Thread(target=self._work,daemon=True);self.thread.start()
     def close(self):
         self.active=False
@@ -81,10 +89,33 @@ class AutoCamera:
                 normal=next((k for k,v in modes.items() if "aperture priority" in v),None)
                 if normal is None:normal=next((k for k,v in modes.items() if "auto mode" in v or "automatic" in v),None)
                 manual=next((k for k,v in modes.items() if "manual" in v),None)
-                if desired=="day" and normal is not None:
-                    changed|=self.set("auto_exposure",normal,a)
-                    changed|=self.set("exposure_dynamic_framerate",1,a)
-                    # Preserve operator-confirmed focus, otherwise allow daylight autofocus.
+                if desired!="day":
+                    self.day_clipped=0;self.day_manual=False
+                if desired=="day":
+                    # Persistent clipping may indicate that the automatic mode is ineffective.
+                    e=a.get("exposure_time_absolute")
+                    if self.mode!="day":
+                        self.day_clipped=0;self.day_manual=False
+                    self.day_clipped=self.day_clipped+1 if sat>.25 and mean>190 else 0
+                    usable=manual is not None and e and "min" in e and "max" in e
+                    if usable and self.day_clipped>=2:self.day_manual=True
+                    if self.day_manual and not usable:self.day_manual=False
+                    changed|=self.set("exposure_dynamic_framerate",0,a)
+                    if self.day_manual:
+                        changed|=self.set("auto_exposure",manual,a)
+                        # Read back real firmware state rather than assuming a requested mode.
+                        a=controls(self.device)
+                        e=a.get("exposure_time_absolute")
+                        if a.get("auto_exposure",{}).get("value")==manual and e and "min" in e and "max" in e:
+                            gain=a.get("gain")
+                            if gain and "min" in gain:changed|=self.set("gain",gain["min"],a)
+                            ev=daylight_exposure(e.get("value",e["min"]),e["min"],e["max"],e.get("step",1),mean,p95,sat)
+                            changed|=self.set("exposure_time_absolute",ev,a)
+                        else:
+                            self.day_manual=False
+                            if normal is not None:changed|=self.set("auto_exposure",normal,a)
+                    elif normal is not None:
+                        changed|=self.set("auto_exposure",normal,a)
                     if self.c.get("night_focus") is None:changed|=self.set("focus_automatic_continuous",1,a)
                 elif desired in ("night","twilight") and manual is not None:
                     changed|=self.set("exposure_dynamic_framerate",1,a)
@@ -109,7 +140,7 @@ class AutoCamera:
                 if changed:
                     self.last_change=time.monotonic()
                     a=controls(self.device)
-                self.state={"mode":desired,"mean":round(mean,2),"p95":round(p95,1),"saturated_fraction":round(sat,4),
+                self.state={"mode":desired,"daylight_manual_fallback":bool(self.day_manual),"mean":round(mean,2),"p95":round(p95,1),"saturated_fraction":round(sat,4),
                             "sun_elevation":round(sun,2) if sun is not None else None,
                             "controls":{k:v.get("value") for k,v in a.items() if k in ("gain","auto_exposure","exposure_time_absolute","focus_absolute","focus_automatic_continuous","exposure_dynamic_framerate")},
                             "note":"driver readback; manual focus only when operator supplied"}

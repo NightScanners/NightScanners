@@ -250,9 +250,16 @@ class StormVideo:
         if now-self.last_check >= 1:
             self.last_check = now
             cmd = read_json(ROOT/"storm-command.json", {}) or {}
-            self.lease = float(cmd.get("lease",0)) if cmd.get("token_hash")==self.token_hash else 0
-            self.end = float(cmd.get("end",0)) if cmd.get("token_hash")==self.token_hash and cmd.get("boot")==open("/proc/sys/kernel/random/boot_id").read().strip() else 0
-        active = now < self.end and self.end-now <= 7201 and self.lease>0
+            self.lease=self.end=0.
+            try:
+                with open("/proc/sys/kernel/random/boot_id") as boot:
+                    valid=isinstance(cmd,dict) and cmd.get("token_hash")==self.token_hash and cmd.get("boot")==boot.read().strip()
+                if valid:
+                    self.lease=float(cmd.get("lease",0))
+                    self.end=float(cmd.get("end",0))
+            except (OSError,ValueError,TypeError):
+                self.lease=self.end=0.
+        active = now < self.end and self.end-now <= 7201 and now < self.lease <= now+100
         if active and not self.recording:
             self.seq += 1
             if self.worker is None:
