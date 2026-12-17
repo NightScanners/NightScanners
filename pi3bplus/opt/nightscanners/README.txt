@@ -1,4 +1,4 @@
-NIGHTSCANNERS 0.6.0-alpha — Raspberry Pi 3B+
+NIGHTSCANNERS 0.6.1-alpha — Raspberry Pi 3B+
 ================================================
 This image is a developer hardware-test release built on Raspberry Pi OS Lite.
 It contains no default password, shared device token, or private server key.
@@ -26,9 +26,7 @@ It contains no default password, shared device token, or private server key.
    are private; observations require review before publication.
 5. Check status:
         nightscanners-status
-   View public aggregate network counts at http://nightscanners.com/network
-   (DNS is currently intermittent). Save the private claim code; when public
-   HTTPS works, sign in and claim the station at /station/claim.
+   View public aggregate network counts at https://nightscanners.com/network. Save the private claim code; sign in and claim the station at /station/claim.
 6. For local browser setup, if SSH is enabled:
         ssh -L 8765:127.0.0.1:8765 YOUR_USER@YOUR_PI_IP
    Then open http://127.0.0.1:8765 on your computer. The local page is deliberately
@@ -67,5 +65,8 @@ Focus values require operator verification. Automatic controls depend on camera 
 Private sky context: sign in and open Sky intelligence. Candidate orbital
 matches require a reliable star calibration and timestamped sky samples.
 Aircraft matching requires an authorized provider; no live aircraft feed is enabled.
-Signed client updates: nightscanners-update check or apply. To opt in to
-automatic signed updates run nightscanners-update enable; disable to turn off.
+Signed client updates: automatic by default on this image. The installed updater
+checks for a digitally signed NightScanners release after boot and approximately
+every six hours. Station identity, settings and recordings are preserved. Failed
+updates roll back; the updater never runs unsigned installation scripts.
+To turn automatic updates off, run sudo nightscanners-update disable.

@@ -78,6 +78,14 @@ class Calibration:
             self.status={"state":"submitting compact star candidates",**diagnostics}
             reply=send("calibrations",token,body)
             ident=reply.get("id")
+            if not ident and reply.get("error") in ("calibration_rate_limit","calibration_queue_full"):
+                try:delay=max(120,min(900,int(reply.get("retry_after_seconds",300))))
+                except (TypeError,ValueError):delay=300
+                if self.active and key==self.key:
+                    self.status={"state":"calibration retry scheduled","detail":reply.get("error"),**diagnostics}
+                    self.next_attempt=time.monotonic()+delay
+                    self.solve_reference=None
+                self.pending.task_done();continue
             if ident:
                 for _ in range(18):
                     if not self.active or self.key!=key:break
@@ -91,8 +99,10 @@ class Calibration:
                     self.solution=dict(r,id=int(ident),camera_key=key);self.reference=reference
                     self.status={"state":"star-calibrated","solution":self.solution,**diagnostics}
                 else:
-                    self.solution=None;self.status={"state":"calibration not solved","detail":reply.get("error") or reply.get("state") or "no response",**diagnostics}
-                    self.next_attempt=min(self.next_attempt,time.monotonic()+330)
+                    if not self.event_solution(datetime.now(timezone.utc).isoformat()):
+                        self.solution=None
+                    self.status={"state":"calibration not solved","detail":reply.get("error") or reply.get("state") or "no response",**diagnostics}
+                    self.next_attempt=time.monotonic()+330
             self.pending.task_done()
     def event_solution(self,first):
         s=self.solution

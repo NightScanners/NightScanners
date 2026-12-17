@@ -58,6 +58,16 @@ def finish_marker(marker,state):
         marker.unlink(missing_ok=True)
     except OSError:pass
 def report_clip(c):
+    # Preserve recordings and respect quotas. Delay attempts, not consent or deletion.
+    if not active_consent(c,"clip"):return "disabled"
+    backoff=ROOT/"clip-backoff.json"
+    key=hashlib.sha256((c["token"]+c["media_epoch"]).encode()).hexdigest()
+    b=read_json(backoff,{}) or {}
+    if b.get("key")==key and float(b.get("until",0))>time.time():
+        return "clip delivery deferred: "+str(b.get("reason","retry delay"))
+    return _report_clip(c,backoff,key)
+
+def _report_clip(c,backoff,key):
     if not active_consent(c,"clip"):return "disabled"
     if not EVENTS.exists():return "waiting for event"
     digest=hashlib.sha256(c["token"].encode()).hexdigest()
@@ -77,10 +87,18 @@ def report_clip(c):
         r=send_media("device/media/event/"+event,c["token"],p.parent/"clip.avi","clip")
         if r.get("ok"):
             finish_marker(p,"private video uploaded")
+            backoff.unlink(missing_ok=True)
             return "uploaded"
         reason=str(r.get("error","not accepted"))
         if reason in ("local_size_limit","invalid_clip","clip_size_limit","invalid_event","media_before_resume","HTTP 413"):
             finish_marker(p,"local only; "+reason);continue
-        return reason
+        previous=read_json(backoff,{}) or {}
+        attempt=min(8,int(previous.get("attempt",0))+1) if previous.get("key")==key else 1
+        delay=3600 if reason in ("station_storage_limit","network_storage_limit") else min(900,30*2**attempt)
+        if reason in ("HTTP 429","preview_rate_limit"):delay=max(delay,120)
+        try:delay=max(delay,min(86400,max(0,int(r.get("retry_after_seconds",0)))))
+        except (ValueError,TypeError):pass
+        atomic_json(backoff,{"key":key,"until":time.time()+delay,"attempt":attempt,"reason":reason[:120]})
+        return "clip delivery deferred: "+reason
     return "waiting for event"
 
