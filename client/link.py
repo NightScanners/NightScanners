@@ -79,6 +79,11 @@ def cycle():
     if cs=="scanning":
         st=read_json(STATUS,{}) or {}
         if isinstance(st.get("camera_profile"),dict):body["camera_diagnostics"]=st["camera_profile"]
+        cal=st.get("calibration") or {}
+        diagnostics=body.setdefault("camera_diagnostics",{})
+        diagnostics["calibration_state"]=cal.get("state")
+        if isinstance(cal.get("burst"),dict):
+            diagnostics["calibration_burst"]=cal["burst"]
     pending=[]
     for receipt in sorted((ROOT/"storm-recordings").glob("storm-*.receipt")):
         if time.time()-receipt.stat().st_mtime>2*86400:

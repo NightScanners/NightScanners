@@ -369,8 +369,11 @@ def run_camera(c,recorder,clock):
             received=time.monotonic();received_utc=utc()
             if last_receipt is not None and received-last_receipt>2.5/target:late_frames+=1
             last_receipt=received;receipt_window.append(received);frame_count+=1
-            auto.sample(frame,clock.synced)
-            calibration.sample(frame,c,clock.synced,auto.state)
+            # Let a pending control write finish before starting a burst.
+            if calibration.frames or auto.q.unfinished_tasks == 0:
+                calibration.sample(frame,c,clock.synced,auto.state)
+            if not calibration.frames:
+                auto.sample(frame,clock.synced)
             preview_source=frame if tick-last_status>2 else None
             aspect=frame.shape[1]/frame.shape[0]
             frame=cv2.resize(frame,(640,480),interpolation=cv2.INTER_AREA)

@@ -4,24 +4,30 @@ import cv2
 import numpy as np
 from common import config,send,ROOT,atomic_json
 from star_extract import single_sources,extract_stars,gray_frame,coarse_scene,scene_changed,STACK_COUNT,STACK_INTERVAL,unsuitable_star_frame
+BURST_PERIOD = 360
+BURST_FRAMES = 12
+BURST_INTERVAL = .45
+
 class Calibration:
     def __init__(self):
         self.key=secrets.token_hex(16);self.frames=[];self.last_frame=0.;self.next_attempt=0.
         self.pending=queue.Queue(maxsize=1);self.solution=None;self.active=True
         self.status={"state":"waiting for stars"};self.dim=None;self.scene=None;self.reference=None;self.solve_reference=None;self.last_scene_check=0.;self.first_capture=None
         self.try_single=True
+        self.burst_due=0.
+        self.last_burst=None
         self.worker=threading.Thread(target=self._work,daemon=True);self.worker.start()
     def close(self):
         self.active=False;self.solution=None
     def invalidate(self,reason):
-        self.solution=None;self.key=secrets.token_hex(16);self.frames=[];self.next_attempt=time.monotonic()+10;self.scene=None;self.reference=None;self.solve_reference=None;self.first_capture=None
+        self.solution=None;self.key=secrets.token_hex(16);self.frames=[];self.burst_due=0.;self.last_burst=None;self.next_attempt=time.monotonic()+10;self.scene=None;self.reference=None;self.solve_reference=None;self.first_capture=None
         self.status={"state":reason}
     def sample(self,raw,c,clock_ok,camera_profile=None):
         if not(c["share"] and c["token"] and c.get("auto_calibrate",True)):
             self.solution=None;self.frames=[];self.status={"state":"automatic calibration off"};return
         t=time.monotonic()
         h,w=raw.shape[:2]
-        width=min(w,640);height=round(h*width/w)
+        scale=min(1.,1280/w,960/h);width=round(w*scale);height=round(h*scale)
         if height<180 or width<240:
             self.status={"state":"camera resolution too low"};self.next_attempt=t+60;return
         if self.dim!=(width,height):
@@ -32,13 +38,18 @@ class Calibration:
             small=coarse_scene(gray_frame(raw))
             if scene_changed(check_reference,small):
                 self.invalidate("scene changed; recalibration required");return
-        if t<self.next_attempt or t-self.last_frame<STACK_INTERVAL:return
+        if t<self.next_attempt or (not self.frames and t<self.burst_due) or t-self.last_frame<BURST_INTERVAL:return
         if not self.frames and not clock_ok():
             self.status={"state":"waiting for synchronized UTC clock"};self.next_attempt=t+60;return
         gray=gray_frame(cv2.resize(raw,(width,height),interpolation=cv2.INTER_AREA))
         reason=unsuitable_star_frame(gray,camera_profile)
         if reason:
             self.invalidate(reason);self.next_attempt=t+60;return
+        controls=(camera_profile or {}).get("controls",{})
+        if not self.frames and controls.get("focus_automatic_continuous")==1:
+            self.status={"state":"waiting for fixed focus"}
+            self.next_attempt=t+5
+            return
         small=coarse_scene(gray)
         if self.scene is not None and scene_changed(self.scene,small):
             self.invalidate("camera or brightness changed during star stack");return
@@ -48,17 +59,18 @@ class Calibration:
             self.try_single=False
             stars=single_sources(gray)
             if len(stars)>=12 and self.pending.empty():
-                self.next_attempt=t+480
+                self.next_attempt=t+BURST_PERIOD
                 self.solve_reference=small
                 body=dict(width=width,height=height,camera_key=self.key,captured_at=now.isoformat(),stars=stars)
                 self.pending.put_nowait((self.key,c["token"],body,[],small))
                 self.status={"state":"matching a single sky frame"}
                 return
         if not self.frames:
+            self.burst_due=t+BURST_PERIOD
             self.scene=small;self.first_capture=now
         self.frames.append(gray)
-        if len(self.frames)<STACK_COUNT:
-            self.status={"state":"stacking sky frames","frames":len(self.frames),"target_frames":STACK_COUNT};return
+        if len(self.frames)<BURST_FRAMES:
+            self.status={"state":"stacking sky frames","frames":len(self.frames),"target_frames":BURST_FRAMES};return
         captured=self.first_capture+(now-self.first_capture)/2
         frames,self.frames=self.frames,[]
         reference=self.scene
@@ -67,9 +79,8 @@ class Calibration:
             self.status={"state":"waiting for synchronized UTC clock"};self.next_attempt=t+60;return
         if self.pending.full():
             self.next_attempt=t+60;return
-        self.next_attempt=t+480
+        self.next_attempt=self.burst_due
         self.solve_reference=reference
-        self.try_single=True
         self.pending.put_nowait((self.key,c["token"],{"width":width,"height":height,"camera_key":self.key,"captured_at":captured.isoformat()},frames,reference))
         self.status={"state":"analyzing stacked sky frames","frames":STACK_COUNT}
     def _work(self):
@@ -79,6 +90,8 @@ class Calibration:
             try:
                 if frames:
                     stars,diagnostics=extract_stars(frames,diagnostics=True)
+                    if self.active and key==self.key:
+                        self.last_burst=dict(frames=len(frames),points=len(stars),captured_at=body["captured_at"])
                 else:
                     stars=body["stars"];diagnostics={"frames":1,"compact_candidates":len(stars)}
             except Exception:
@@ -132,6 +145,7 @@ class Calibration:
         except (ValueError,KeyError,TypeError):return None
     def snapshot(self):
         result=dict(self.status)
+        if self.last_burst:result["burst"]=self.last_burst
         if result.get("state")=="star-calibrated":
             if not self.event_solution(datetime.now(timezone.utc).isoformat()):return {"state":"calibration expired; waiting for new stars"}
         return result
