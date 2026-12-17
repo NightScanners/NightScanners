@@ -33,3 +33,48 @@ def screen_recording(frames,metrics):
     elif metrics.get("linearity",0)>=.65 and metrics.get("displacement_px",0)>=3:kind="compact_moving_source"
     else:kind="variable_motion"
     return {"screening":kind,"analyzed_frames":len(a),"global_change_fraction":round(ratio,3)}
+
+def short_probe(gray,previous,background,threshold):
+    """One-frame bright streak or flash onset; never an object identification."""
+    import cv2
+    if previous is None or background is None or gray.shape!=previous.shape or gray.shape!=background.shape:
+        return None
+    if gray.ndim!=2 or gray.shape!=(240,320) or float(np.median(previous))>100:return None
+    a=gray.astype(np.float32);p=previous.astype(np.float32)
+    base=p-background
+    if abs(float(np.median(base)))>8 or float((np.abs(base)>15).mean())>.12:return None
+    d=a-p;med=float(np.median(d));noise=max(1.,1.4826*float(np.median(np.abs(d-med))))
+    if med>=24 and float((d>=18).mean())>=.65:
+        return {"hint":"flash_onset","peak_delta":round(float(np.max(d)),1),"brightness_change":round(med,1)}
+    if abs(med)>8 or noise>8:return None
+    gate=max(18.,.8*float(threshold),6*noise)
+    if float((np.abs(d-med)>=gate).mean())>.04:return None
+    mask=((d-med)>=gate)&((a-background)>=gate)
+    n,labels,stats,centers=cv2.connectedComponentsWithStats(mask.astype(np.uint8),8)
+    if n>100:return None
+    hits=[]
+    for i in range(1,n):
+        x,y,w,h,area=map(int,stats[i])
+        if not 8<=area<=420 or max(w,h)<10 or max(w,h)>130 or x<2 or y<2 or x+w>318 or y+h>238:continue
+        yy,xx=np.where(labels[y:y+h,x:x+w]==i)
+        xy=np.column_stack((xx,yy)).astype(np.float32)
+        eigen=np.linalg.eigvalsh(np.cov(xy.T))
+        lo,hi=map(float,eigen)
+        length=4*math.sqrt(max(0.,hi))
+        width=4*math.sqrt(max(.16,lo))
+        ratio=length/max(1.,width)
+        if not 12<=length<=150 or ratio<4.0 or width>8.0:continue
+        patch=d[y:y+h,x:x+w]
+        strength=float(patch[labels[y:y+h,x:x+w]==i].sum())
+        if strength<350:continue
+        hits.append((strength,{"hint":"brief_streak_candidate","streak_length_px":round(length,2),
+            "streak_elongation":round(min(100.,ratio),2),"peak_delta":round(float(patch.max()),1),
+            "center":[round(float(centers[i][0]),2),round(float(centers[i][1]),2)]}))
+    hits.sort(key=lambda q:-q[0])
+    if not hits or len(hits)>1 and hits[1][0]>=.7*hits[0][0]:return None
+    return hits[0][1]
+
+def flash_returned(gray,reference):
+    if reference is None or gray.shape!=reference.shape:return False
+    d=gray.astype(np.float32)-reference.astype(np.float32)
+    return abs(float(np.median(d)))<=8 and float((np.abs(d)>15).mean())<=.10

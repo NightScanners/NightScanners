@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 from common import ROOT, STATUS, EVENTS, VERSION, LINK, config, validate, read_json, atomic_json, angles
 from calibration_client import Calibration
 from auto_camera import AutoCamera
-from event_metrics import summarize, screen_recording
+from event_metrics import summarize, screen_recording, short_probe, flash_returned
 import cv2
 import numpy as np
 cv2.setNumThreads(1)
@@ -49,7 +49,7 @@ def motion(gray,bg,threshold,night=False):
         if 3<=area<=500 and w<=70 and h<=70 and x>1 and y>1 and x+w<gray.shape[1]-1 and y+h<gray.shape[0]-1:
             candidates.append((area,tuple(map(float,centers[i]))))
     return max(candidates,key=lambda t:t[0])[1] if candidates else None
-def save_event(frames,c,first,center,duration,aspect,calibration,samples=None):
+def save_event(frames,c,first,center,duration,aspect,calibration,samples=None,transient=None):
     if not frames:return
     prune(c["quota_mb"])
     if shutil.disk_usage(ROOT).free<512*1024**2:return
@@ -65,7 +65,37 @@ def save_event(frames,c,first,center,duration,aspect,calibration,samples=None):
             for frame in frames:writer.write(frame)
         finally:writer.release()
         if (tmp/"clip.avi").stat().st_size<1024:raise RuntimeError("empty recording")
-        cv2.imwrite(str(tmp/"thumbnail.jpg"),frames[len(frames)//2],[cv2.IMWRITE_JPEG_QUALITY,80])
+        trigger_index=int(transient["trigger_index"]) if transient else len(frames)//2
+        if not 0<=trigger_index<len(frames):raise ValueError("invalid trigger frame")
+        cv2.imwrite(str(tmp/"thumbnail.jpg"),frames[trigger_index],[cv2.IMWRITE_JPEG_QUALITY,80])
+        if transient:
+            # Single-frame evidence must never be promoted to an angular track.
+            # The saved clip includes surrounding frames, not the measured duration of the object.
+            hint=transient["hint"]
+            if hint not in ("brief_streak_candidate","brief_brightness_flash"):raise ValueError("invalid short event")
+            metrics={"kind":"insufficient_track","sample_count":1 if hint=="brief_streak_candidate" else 0,
+                     "screening":"no_consistent_track","transient_hint":hint}
+            for k in ("streak_length_px","streak_elongation","peak_delta"):
+                if k in transient:metrics[k]=transient[k]
+            current=config()
+            report=(hint=="brief_streak_candidate" and c["share"] and c["token"]
+                    and current.get("enabled") and current.get("share") and current.get("token")==c["token"])
+            metadata={"event_id":ident,"observed_at":first,"duration_seconds":0,
+                "recording_span_seconds":round(len(frames)/float(c["fps"]),2),
+                "classification":hint.replace("_"," "),"transient":transient,
+                "azimuth_estimate":None,"elevation_estimate":None,"calibration":"not measured",
+                "timing":"host frame receipt; event duration unknown",
+                "motion_metrics":metrics,"image_track":[],"video_uploaded":False,
+                "metadata_delivery":"queued; short streak metadata only" if report else "local only; brief event"}
+            atomic_json(tmp/"event.json",metadata)
+            if report:
+                import hashlib
+                body={"event_id":ident,"observed_at":first,"duration_seconds":0,"image_metrics":metrics}
+                atomic_json(tmp/"report.json",{"token_hash":hashlib.sha256(c["token"].encode()).hexdigest(),"motion":body,"observation":None})
+            # No media upload marker, even if private clip sharing is on.
+            tmp.rename(dst)
+            prune(c["quota_mb"])
+            return
         a,e=angles(center[0],center[1],320,240,c,aspect)
         metadata={"event_id":ident,"observed_at":first,"duration_seconds":round(duration,2),"classification":"motion candidate","azimuth_estimate":round(a,3),"elevation_estimate":round(e,3),"calibration":"operator-confirmed approximation" if c["calibrated"] else "unverified","timing":"host UTC, not sensor timestamp","video_uploaded":False,"metadata_delivery":"queued" if c["share"] else "local only"}
         if c.get("auto_calibrate"):
@@ -126,6 +156,7 @@ def run_camera(c):
     calibration=Calibration()
     bg=None;ring=collections.deque(maxlen=c["fps"]*2);event=None
     start=time.monotonic();last_status=0;last_check=0;last_event=-100;hit=0;fail=0;count=0;last_digest=None;unchanged_since=start;previous_center=None
+    previous_gray=None;short=None;last_short=-100.;short_count=0
     try:
         while not stop.is_set():
             tick=time.monotonic()
@@ -138,6 +169,8 @@ def run_camera(c):
                 if fail>=8:raise RuntimeError("camera disconnected or capture failed")
                 stop.wait(.3);continue
             fail=0
+            # Timestamp the receipt after the camera read, not before it.
+            received=time.monotonic();received_utc=utc()
             auto.sample(frame,clock_ok)
             calibration.sample(frame,c,clock_ok,auto.state)
             aspect=frame.shape[1]/frame.shape[0]
@@ -148,6 +181,34 @@ def run_camera(c):
             if changed>.25 and calibration.solution:
                 calibration.invalidate("scene changed; recalibration required")
             night=auto.state.get("mode")=="night" and float(gray.mean())<=60
+            # Independent short-event lane with one active capture and a
+            # conservative cooldown. No new trigger during exposure adjustments.
+            stable=received-start>10 and received-auto.last_change>=3
+            if short is not None:
+                if not stable:
+                    short=None
+                else:
+                    short["frames"].append(frame.copy())
+                    age=received-short["start"]
+                    if short["info"]["hint"]=="flash_onset":
+                        if age<=1.2 and flash_returned(gray,short["reference"]):
+                            short["info"]["hint"]="brief_brightness_flash"
+                        elif age>1.2:
+                            short=None
+                    if short is not None and (age>=1.2 or len(short["frames"])>=c["fps"]*4):
+                        if short["info"]["hint"]!="flash_onset":
+                            save_event(short["frames"],c,short["utc"],(160,120),0,short["aspect"],None,transient=short["info"])
+                            short_count+=1
+                        short=None
+            elif stable and received-last_short>=15:
+                candidate=short_probe(gray,previous_gray,bg,c["sensitivity"])
+                if candidate:
+                    before=list(ring)
+                    candidate["trigger_index"]=len(before)
+                    short={"frames":before+[frame.copy()],"start":received,"utc":received_utc,
+                           "aspect":aspect,"info":candidate,"reference":previous_gray.copy() if candidate["hint"]=="flash_onset" else None}
+                    last_short=received
+            previous_gray=gray.copy()
             center=motion(gray,bg,c["sensitivity"],night=night)
             if changed>.10 or time.monotonic()-auto.last_change<2.5:center=None
 
@@ -178,7 +239,7 @@ def run_camera(c):
                 if digest!=last_digest:unchanged_since=tick;last_digest=digest
                 profile=dict(auto.state)
                 profile.update(mean=round(float(gray.mean()),2),contrast=round(float(gray.std()),2),unchanged_seconds=min(86400,round(tick-unchanged_since,1)))
-                status("scanning",camera=c["device"],events_this_session=count,recording=bool(event),calibration=calibration.snapshot(),camera_profile=profile,actual_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),actual_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+                status("scanning",camera=c["device"],events_this_session=count,short_events_this_session=short_count,recording=bool(event or short),calibration=calibration.snapshot(),camera_profile=profile,actual_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),actual_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
                 last_status=tick
             stop.wait(max(0,1/c["fps"]-(time.monotonic()-tick)))
     finally:calibration.close();auto.close();cap.release()
