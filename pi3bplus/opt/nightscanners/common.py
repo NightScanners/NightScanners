@@ -4,8 +4,8 @@ ROOT=Path("/var/lib/nightscanners")
 CONFIG=ROOT/"config.json"
 STATUS=ROOT/"status.json"
 EVENTS=ROOT/"events"
-VERSION="0.2.0-alpha"
-DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"auto_calibrate":True,"calibrated":False,"token":"","quota_mb":1024}
+VERSION="0.3.0-alpha"
+DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"calibrated":False,"token":"","quota_mb":1024}
 def read_json(path,default=None):
     try:return json.loads(path.read_text())
     except (OSError,ValueError):return default
@@ -27,7 +27,17 @@ def validate(d):
         if not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid "+k)
         d[k]=int(x) if k in ("fps","sensitivity","quota_mb") else x
     if d["token"] and not re.fullmatch(r"ns_[A-Za-z0-9_-]{48}",d["token"]):raise ValueError("Invalid station token.")
-    if d["share"] and not d["token"]:raise ValueError("Enter a station token before enabling network reporting.")
+    if d["share"] and not d["token"]:raise ValueError("Use automatic station enrollment or enter a station token before enabling reporting.")
+    if d.get("enroll"):
+        if not re.fullmatch(r"nsc_[A-Za-z0-9_-]{32}",d.get("claim","")):raise ValueError("Invalid private station claim code.")
+        if not 2<=len(d.get("name",""))<=70 or not 1<=len(d.get("country",""))<=80:raise ValueError("Enter a station name and country.")
+        if not re.fullmatch(r"[A-Za-z0-9 .,'()/_-]+",d["country"]):raise ValueError("Enter a country using letters, numbers or spaces.")
+        lat,lon=d.get("latitude"),d.get("longitude")
+        if (lat is None)!=(lon is None):raise ValueError("Enter both coordinates or neither.")
+        if lat is not None:
+            lat,lon=float(lat),float(lon)
+            if not all(map(math.isfinite,(lat,lon))) or not(-90<=lat<=90 and -180<=lon<=180):raise ValueError("Invalid coordinates.")
+            d["latitude"],d["longitude"]=lat,lon
     return d
 def angles(px,py,w,h,c,aspect=None):
     # Approximate rectilinear projection; not valid for fisheye lenses.
@@ -41,16 +51,49 @@ def angles(px,py,w,h,c,aspect=None):
     up=(-math.sin(a)*math.sin(e),-math.cos(a)*math.sin(e),math.cos(e))
     E,N,U=[forward[i]+x*right[i]+y*up[i] for i in range(3)]
     return math.degrees(math.atan2(E,N))%360,math.degrees(math.atan2(U,math.hypot(E,N)))
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self,*a,**k):return None
+import http.client, ssl, socket
+DEVICE_HOST="device.nightscanners.com"
+DEVICE_IP="107.161.22.118"
+DEVICE_CA=Path(__file__).with_name("device-ca.crt")
+class DeviceConnection(http.client.HTTPSConnection):
+    def connect(self):
+        self.sock=socket.create_connection((DEVICE_IP,443),self.timeout)
+        try:self.sock=self._context.wrap_socket(self.sock,server_hostname=DEVICE_HOST)
+        except BaseException:
+            self.sock.close()
+            raise
 def send(path,token,body):
-    if path not in ("station/heartbeat","observations","calibrations") and not re.fullmatch(r"calibrations/[0-9]+",path):raise ValueError("bad endpoint")
-    req=urllib.request.Request("https://nightscanners.com/api/v1/"+path,data=json.dumps(body).encode() if body is not None else None,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","User-Agent":"NightScanners/"+VERSION})
+    if path not in ("health","station/heartbeat","observations","calibrations","device/enroll","device/telemetry","device/motion") and not re.fullmatch(r"calibrations/[0-9]+",path):raise ValueError("bad endpoint")
+    conn=None
     try:
-        with urllib.request.build_opener(NoRedirect).open(req,timeout=7) as response:
-            return json.loads(response.read(32768))
-    except urllib.error.HTTPError as e:
-        try:return json.loads(e.read(32768))
-        except (ValueError,OSError):return {"error":"HTTP "+str(e.code)}
-    except (OSError,ValueError):return {"error":"secure connection unavailable"}
+        ctx=ssl.create_default_context(cafile=str(DEVICE_CA))
+        ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+        conn=DeviceConnection(DEVICE_HOST,timeout=8,context=ctx)
+        h={"Content-Type":"application/json","User-Agent":"NightScanners/"+VERSION,"Accept":"application/json"}
+        if token:h["Authorization"]="Bearer "+token
+        conn.request("GET" if body is None else "POST","/api/v1/"+path,body=None if body is None else json.dumps(body).encode(),headers=h)
+        r=conn.getresponse()
+        raw=r.read(32769)
+        if len(raw)>32768:return {"error":"oversized response"}
+        try:result=json.loads(raw)
+        except ValueError:return {"error":"HTTP "+str(r.status)}
+        if not isinstance(result,dict):return {"error":"invalid response"}
+        if r.status>=400 and "error" not in result:result["error"]="HTTP "+str(r.status)
+        return result
+    except (OSError,ValueError,http.client.HTTPException):return {"error":"secure device connection unavailable"}
+    finally:
+        if conn:conn.close()
+LINK=ROOT/"link.json"
+def enrollment_profile(c):
+    return {k:c.get(k) for k in ("name","country","latitude","longitude","public_map")}
+def prepare_link(c):
+    import secrets
+    if c.get("enroll"):
+        if not c.get("token"):c["token"]="ns_"+secrets.token_urlsafe(36)
+        if not c.get("claim"):c["claim"]="nsc_"+secrets.token_urlsafe(24)
+    return validate(c)
+def clock_ok():
+    import subprocess
+    try:return subprocess.check_output(["timedatectl","show","-p","NTPSynchronized","--value"],timeout=3,text=True).strip()=="yes"
+    except (OSError,subprocess.SubprocessError):return False
 

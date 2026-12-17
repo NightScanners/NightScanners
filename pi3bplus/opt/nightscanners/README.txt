@@ -1,47 +1,51 @@
-NIGHTSCANNERS — Raspberry Pi 3B+ developer alpha 0.2.0
-====================================================
-This is a modified official Raspberry Pi OS Lite (32-bit Trixie) SD card image.
-It includes the NightScanners station application and boot services.
-No shared password, SSH key, station token, or personal data is installed.
+NIGHTSCANNERS 0.3.0-alpha — Raspberry Pi 3B+
+================================================
+This image is a developer hardware-test release built on Raspberry Pi OS Lite.
+It contains no default password, shared device token, or private server key.
 
-1. Use Raspberry Pi Imager: device Pi 3B+, OS "Use custom", select the .img.xz.
-   Use a 16 GB or larger microSD card. Flashing erases the selected card.
-   Configure a unique username and strong password, hostname (e.g. nightscanner),
-   your own Wi-Fi, country, and SSH with a key if available in Imager.
-   If custom-image personalization is not offered, use a monitor/keyboard
-   and Ethernet for first boot; create your own user and configure network/SSH
-   using raspi-config. Do not enable SSH with an insecure password.
-2. Plug in a USB webcam and power the Pi (reliable 5V 2.5A supply).
-   Boot with network access. First boot expands the root partition; a systemd
-   timer installs OpenCV, NumPy and V4L utilities from OS repositories.
-   This requires internet and can take several minutes; it retries failures.
-3. From your computer, make an SSH tunnel:
-      ssh -L 8765:127.0.0.1:8765 YOUR_USERNAME@YOUR_PI_IP
-   Keep that window open, visit http://127.0.0.1:8765 on YOUR computer.
-   Alternatively use a local browser on a Pi with a desktop installed.
-   The setup service is intentionally loopback-only, never internet-exposed.
-4. Aim the camera at clear sky, approximately 60 degrees above the horizon,
-   away from neighbors and lights. Mount it safely. Choose the USB video
-   device, confirm sky-only framing, and enable local scanning. Refresh
-   the page to view status and preview. Local clips are quota-limited.
-5. Network reporting is optional and off by default. Once NightScanners.com
-   HTTPS registration is available, create a station and enter its token.
-   Enable automatic star calibration in the local setup page. Enter accurate\n   private station latitude/longitude during registration. The Pi extracts\n   point sources from three sky frames and sends only their coordinates and\n   brightness, not images. Trader solves the star pattern and returns\n   true bearing, elevation, field of view, rotation, and fit residual.\n   Approved stations can report pixel coordinates with a recent solution.\n   If no reliable solution is available, auto mode records locally only.\n   Manual fallback is available only with auto calibration disabled and\n   operator-confirmed pointing. The system clock must be synchronized.
-   No video or stills are uploaded. Unapproved stations can heartbeat.
-6. Troubleshooting on the Pi:
-      systemctl status nightscanners-web nightscanners-scanner
-      sudo journalctl -u nightscanners-bootstrap -n 80 --no-pager
-      sudo journalctl -u nightscanners-scanner -n 80 --no-pager
-      ls -l /dev/video*
-      timedatectl status
-   To retry dependencies: sudo systemctl start nightscanners-bootstrap
-   To stop scanning: clear Enable local scanning in the local setup page.
-   Camera detection is a lightweight motion candidate detector, not AI
-   identification. This release requires physical Pi and camera validation.
+1. Flash the .img with Raspberry Pi Imager: Pi 3B+, Use custom, 16 GB+ card.
+   WARNING: Flashing erases the selected microSD card. Verify SHA-256 before writing.
+2. Attach an HDMI monitor, USB keyboard, USB webcam, Ethernet and reliable power.
+   If Imager offered personalization, use that account. Otherwise the first boot
+   opens a visible account creation prompt on the main console (tty1).
+   Choose your username and password; optionally enable SSH. No default password.
+3. Follow the station setup prompts or log in and run:
+        nightscanners-setup
+   For Wi-Fi, run sudo nmtui or sudo raspi-config. Ethernet is simplest.
+   Point the webcam at sky only, about 60 degrees above the horizon, and enable
+   local scanning. Opt in to reporting if desired; provide station name, country,
+   and optional private latitude/longitude for automatic star calibration.
+4. Once online and the clock is synchronized, the image connects directly to
+   Trader's NightScanners device endpoint using a dedicated built-in public
+   trust certificate. No public website account is required to start reporting.
+   Device credentials are generated independently on the Pi. No images or clips
+   are uploaded automatically. Motion candidates are reported as raw metadata;
+   angular reports are submitted only with a fresh star solution or explicit
+   operator-confirmed manual calibration. Unclaimed devices can report and are
+   counted on the website, but their precise locations and individual reports
+   are private; observations require review before publication.
+5. Check status:
+        nightscanners-status
+   View public aggregate network counts at http://nightscanners.com/network
+   (DNS is currently intermittent). Save the private claim code; when public
+   HTTPS works, sign in and claim the station at /station/claim.
+6. For local browser setup, if SSH is enabled:
+        ssh -L 8765:127.0.0.1:8765 YOUR_USER@YOUR_PI_IP
+   Then open http://127.0.0.1:8765 on your computer. The local page is deliberately
+   loopback-only. Check camera preview and adjust sensitivity if necessary.
 
-Base OS: official Raspberry Pi OS Lite 32-bit, 2026-12-10.
-Official base archive SHA-256:
-d79c06f6744b7d412dc9c7054a01332663b57c443e56c08e172b3b6fa2029a1d
-OS licenses and package copyright files are retained in /usr/share/doc.
-NightScanners custom components are provided as an early developer prototype.
+First boot requires internet for the camera dependencies (OpenCV, NumPy,
+v4l-utils) and for clock synchronization. Device status can report independently
+of the scanner dependencies. For troubleshooting:
+    systemctl status nightscanners-web nightscanners-link nightscanners-scanner
+    sudo journalctl -u nightscanners-bootstrap -n 80 --no-pager
+    sudo journalctl -u nightscanners-scanner -n 80 --no-pager
+    sudo journalctl -u nightscanners-link -n 80 --no-pager
+    ls -l /dev/video*
+    timedatectl status
+
+For headless installations, standard Raspberry Pi OS userconf.txt (an encrypted
+password hash) and an ssh marker on bootfs remain supported. A monitor and
+keyboard are recommended for this alpha. The new image has not yet been booted
+on a physical Pi in our tests. Motion detection is not automatic UFO identification.
 

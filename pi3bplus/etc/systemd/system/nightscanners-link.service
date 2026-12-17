@@ -1,0 +1,23 @@
+[Unit]
+Description=NightScanners secure website reporting
+After=network.target systemd-sysusers.service
+[Service]
+User=nightscanners
+Group=nightscanners
+WorkingDirectory=/opt/nightscanners
+StateDirectory=nightscanners
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+Restart=on-failure
+RestartSec=4
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/nightscanners/link.py
+MemoryMax=80M
+CPUQuota=30%
+[Install]
+WantedBy=multi-user.target
+

@@ -62,7 +62,7 @@ class Calibration:
             self.next_attempt=t+60;return
         self.next_attempt=t+480
         self.pending.put_nowait((self.key,c["token"],{"width":width,"height":height,"camera_key":self.key,"captured_at":datetime.now(timezone.utc).isoformat(),"stars":stars}))
-        self.status={"state":"star positions submitted for solving","candidate_stars":len(stars)}
+        self.status={"state":"star positions queued for solving","candidate_stars":len(stars)}
     def _work(self):
         while self.active:
             try:key,token,body=self.pending.get(timeout=2)

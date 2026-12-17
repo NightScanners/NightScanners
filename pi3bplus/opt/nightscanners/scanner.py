@@ -27,25 +27,10 @@ def prune(quota):
         if total<=quota*1024**2 and shutil.disk_usage(ROOT).free>512*1024**2:break
         shutil.rmtree(p,ignore_errors=True);total-=n
     return total
-netq=queue.Queue(maxsize=40)
-net={"state":"not connected"}
-def network():
-    last=0
-    while not stop.is_set():
-        c=config()
-        if c["share"] and c["token"] and time.monotonic()-last>60:
-            r=send("station/heartbeat",c["token"],{})
-            net["state"]=str(r.get("state",r.get("error","connected")))
-            last=time.monotonic()
-        elif not c["share"]:net["state"]="local only"
-        try:item=netq.get(timeout=2)
-        except queue.Empty:continue
-        if c["share"] and c["token"] and item["token"]==c["token"] and clock_ok() and net["state"]=="approved" and (("calibration_id" in item["body"] and c.get("auto_calibrate")) or ("calibration_id" not in item["body"] and c["calibrated"] and not c.get("auto_calibrate"))):
-            result=send("observations",c["token"],item["body"])
-            net["last_report"]="accepted (pending review)" if result.get("ok") else str(result.get("error","not accepted"))
-        netq.task_done()
-threading.Thread(target=network,daemon=True).start()
-def status(state,**kw):atomic_json(STATUS,dict(version=VERSION,state=state,time=utc(),network=net.copy(),**kw))
+def status(state,**kw):
+    link=read_json(LINK,{}) or {}
+    public_link={k:v for k,v in link.items() if k not in ("token_hash","profile_hash")}
+    atomic_json(STATUS,dict(version=VERSION,state=state,time=utc(),network=public_link,**kw))
 def motion(gray,bg,threshold):
     diff=cv2.absdiff(gray,cv2.convertScaleAbs(bg))
     mask=cv2.threshold(diff,threshold,255,cv2.THRESH_BINARY)[1]
@@ -77,7 +62,7 @@ def save_event(frames,c,first,center,duration,aspect,calibration):
         if (tmp/"clip.avi").stat().st_size<1024:raise RuntimeError("empty recording")
         cv2.imwrite(str(tmp/"thumbnail.jpg"),frames[len(frames)//2],[cv2.IMWRITE_JPEG_QUALITY,80])
         a,e=angles(center[0],center[1],320,240,c,aspect)
-        metadata={"event_id":ident,"observed_at":first,"duration_seconds":round(duration,2),"classification":"motion candidate","azimuth_estimate":round(a,3),"elevation_estimate":round(e,3),"calibration":"operator-confirmed approximation" if c["calibrated"] else "unverified","timing":"host UTC, not sensor timestamp","video_uploaded":False,"metadata_delivery":"not tracked locally"}
+        metadata={"event_id":ident,"observed_at":first,"duration_seconds":round(duration,2),"classification":"motion candidate","azimuth_estimate":round(a,3),"elevation_estimate":round(e,3),"calibration":"operator-confirmed approximation" if c["calibrated"] else "unverified","timing":"host UTC, not sensor timestamp","video_uploaded":False,"metadata_delivery":"queued" if c["share"] else "local only"}
         if c.get("auto_calibrate"):
             metadata["calibration"]="star solution available" if calibration else "no fresh star solution"
             metadata["azimuth_estimate"]=None
@@ -91,16 +76,16 @@ def save_event(frames,c,first,center,duration,aspect,calibration):
         tmp.rename(dst)
         if c["share"] and c["token"]:
             body={"event_id":ident,"observed_at":first,"duration_seconds":min(duration,600)}
+            obs=dict(body)
             if c.get("auto_calibrate") and calibration:
-                # Source positions use FITS 1-based coordinates at the original aspect ratio.
-                body.update(calibration_id=calibration["id"],camera_key=calibration["camera_key"],
+                obs.update(calibration_id=calibration["id"],camera_key=calibration["camera_key"],
                     pixel_x=max(1,min(calibration["width"],(center[0]+.5)*calibration["width"]/320+.5)),
                     pixel_y=max(1,min(calibration["height"],(center[1]+.5)*calibration["height"]/240+.5)))
             elif not c.get("auto_calibrate") and c["calibrated"] and e>=0:
-                body.update(azimuth=a,elevation=e)
-            if "calibration_id" in body or "azimuth" in body:
-                try:netq.put_nowait({"token":c["token"],"body":body})
-                except queue.Full:pass
+                obs.update(azimuth=a,elevation=e)
+            if "calibration_id" not in obs and "azimuth" not in obs:obs=None
+            import hashlib
+            atomic_json(dst/"report.json",{"token_hash":hashlib.sha256(c["token"].encode()).hexdigest(),"motion":body,"observation":obs})
         prune(c["quota_mb"])
     except Exception:
         shutil.rmtree(tmp,ignore_errors=True)

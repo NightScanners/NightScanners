@@ -1,0 +1,3 @@
+#!/bin/sh
+exec sudo -u nightscanners /usr/bin/python3 /opt/nightscanners/setup_cli.py --status
+
