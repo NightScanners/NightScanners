@@ -22,7 +22,7 @@ from tkinter import ttk, messagebox
 import cv2
 import numpy as np
 
-VERSION = '0.1.1-desktop-alpha'
+VERSION = '0.1.2-desktop-alpha'
 BASE = 'https://nightscanners.com'
 ROOT = (Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'NightScanners' if os.name == 'nt'
         else Path(os.environ.get('XDG_DATA_HOME', str(Path.home()/'.local/share'))) / 'nightscanners')
@@ -55,7 +55,7 @@ class API:
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         self.opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=ctx))
     def request(self, path, token=None, data=None):
-        if path not in ('health','device/enroll','device/telemetry','device/motion'):
+        if path not in ('health','device/enroll','device/telemetry','device/motion','calibrations') and not re.fullmatch(r'calibrations/[1-9][0-9]*',path):
             raise ValueError('Unknown endpoint')
         headers = {'Accept':'application/json','User-Agent':'NightScanners/'+VERSION}
         if token: headers['Authorization']='Bearer '+token
@@ -129,10 +129,35 @@ class Screen:
                     'screening':'compact_moving_source','analyzed_frames':len(a)}}
         self.last_event=now; self.reset(); return result
 
+def calibration_sources(frame, captured, key):
+    height, width = frame.shape[:2]
+    if not (240 <= width <= 1920 and 180 <= height <= 1080 and .5 <= width/height <= 2.5):
+        return None
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    if np.median(gray) > 80:
+        return None
+    smooth = cv2.GaussianBlur(gray, (3, 3), 0)
+    signal = cv2.subtract(smooth, cv2.medianBlur(smooth, 9))
+    threshold = max(3, int(np.percentile(signal, 98.5)))
+    count, labels, stats, centers = cv2.connectedComponentsWithStats((signal >= threshold).astype(np.uint8))
+    flux = np.bincount(labels.ravel(), weights=signal.ravel(), minlength=count)
+    stars = []
+    for idx in np.argsort(flux[1:])[::-1] + 1:
+        x, y, w, h, area = stats[idx]
+        if 2 <= area <= 80 and max(w,h) <= 3 * min(w,h) and 0 < x < width-w and 0 < y < height-h:
+            cx, cy = centers[idx]
+            stars.append([cx+1, cy+1, float(flux[idx])])
+            if len(stars) == 120:
+                break
+    if len(stars) >= 12:
+        return dict(width=width,height=height,stars=stars,camera_key=key,captured_at=captured.isoformat())
+
 class Session:
     def __init__(self, index, profile, report, ident, ui):
         self.index=index; self.profile=profile; self.report=report; self.ident=ident; self.ui=ui
         self.stop=threading.Event(); self.ready=threading.Event(); self.events=queue.Queue(maxsize=20)
+        self.calibrations=queue.Queue(maxsize=1)
+        self.camera_key=uuid.uuid4().hex
         self.preview=queue.Queue(maxsize=1); self.threads=[]
     def start(self):
         self.threads.append(threading.Thread(target=self.camera,daemon=True))
@@ -146,7 +171,7 @@ class Session:
                 cam.release(); cam=cv2.VideoCapture(self.index)
             if not cam.isOpened():raise RuntimeError('Cannot open camera; try a different camera number.')
             cam.set(cv2.CAP_PROP_FRAME_WIDTH,640);cam.set(cv2.CAP_PROP_FRAME_HEIGHT,480)
-            screen=Screen(); failures=0
+            screen=Screen(); failures=0; next_sample=0
             while not self.stop.is_set():
                 ok, frame=cam.read()
                 if not ok or frame is None:
@@ -155,7 +180,15 @@ class Session:
                     self.stop.wait(.15);continue
                 failures=0
                 self.ready.set()
-                result=screen.step(frame,time.monotonic(),utcnow())
+                captured=utcnow()
+                now=time.monotonic()
+                result=screen.step(frame,now,captured)
+                if self.report and now>=next_sample and self.calibrations.empty():
+                    next_sample=now+30
+                    sample=calibration_sources(frame,captured,self.camera_key)
+                    if sample:
+                        self.calibrations.put_nowait(sample)
+                        next_sample=now+310
                 rgb=cv2.cvtColor(cv2.resize(frame,(480,360)),cv2.COLOR_BGR2RGB)
                 try:self.preview.get_nowait()
                 except queue.Empty:pass
@@ -173,7 +206,7 @@ class Session:
             if cam is not None:cam.release()
             self.ready.clear()
     def reporter(self):
-        api=API(); enrolled=False; token=self.ident['token']; next_check=0; next_heartbeat=0
+        api=API(); enrolled=False; token=self.ident['token']; next_check=0; next_heartbeat=0; pending=None; next_poll=0
         while not self.stop.is_set() and not self.ready.wait(.2):pass
         while not self.stop.is_set():
             try:
@@ -192,6 +225,26 @@ class Session:
                     if not obj.get('ok'):raise RuntimeError('Telemetry rejected.')
                     self.ui.put(('status','Reporting metadata automatically. No images are uploaded.'))
                     next_heartbeat=now+30
+                if pending and now>=next_poll:
+                    next_poll=now+10
+                    reply,_=api.request('calibrations/'+str(pending),token)
+                    if reply.get('state') in ('solved','failed') and reply.get('camera_key')==self.camera_key:
+                        pending=None
+                        result=reply.get('result') or {}
+                        if 'azimuth' in result and 'elevation' in result:
+                            self.ui.put(('aim','Catalog match: %.2f° bearing, %.2f° elevation' % (result['azimuth'], result['elevation'])))
+                        else:
+                            self.ui.put(('aim','Waiting for a reliable star-catalog match.'))
+                if not self.calibrations.empty():
+                    sample=self.calibrations.get_nowait()
+                    if (utcnow()-dt.datetime.fromisoformat(sample['captured_at'])).total_seconds()<180:
+                        try:
+                            reply,_=api.request('calibrations',token,sample)
+                            pending=int(reply['id']);next_poll=now+10
+                        except urllib.error.HTTPError as err:
+                            if err.code==400: self.ui.put(('aim','Check private station coordinates and automatic time.'))
+                            elif err.code==403: self.ui.put(('aim','Claim the station to enable pointing.'))
+                            else: self.ui.put(('aim','Calibration will retry automatically.'))
                 try:event=self.events.get(timeout=.5)
                 except queue.Empty:continue
                 if self.stop.is_set():break
@@ -214,6 +267,7 @@ class App:
         panel=ttk.Frame(root,padding=14);panel.grid(sticky='nsew');panel.columnconfigure(1,weight=1)
         ttk.Label(panel,text='NIGHTSCANNERS',font=('Arial',20,'bold')).grid(row=0,columnspan=2,sticky='w')
         ttk.Label(panel,text='Sky observation • Developer alpha • No ads or purchases').grid(row=1,columnspan=2,sticky='w',pady=(0,12))
+        self.location=tk.StringVar(value='');self.aim=tk.StringVar(value='Pointing pending.')
         self.name=tk.StringVar(value='Desktop sky station'); self.country=tk.StringVar(value=''); self.index=tk.StringVar(value='0');self.report=tk.BooleanVar(value=True);self.sky=tk.BooleanVar(value=False)
         for i,(label,v) in enumerate([('Station name',self.name),('Country (reporting only)',self.country),('Camera number (USB/webcam)',self.index)],2):
             ttk.Label(panel,text=label).grid(row=i,column=0,sticky='w');ttk.Entry(panel,textvariable=v).grid(row=i,column=1,sticky='ew',pady=3)
@@ -228,6 +282,9 @@ class App:
         self.status=tk.StringVar(value='Ready. Select the sky-facing camera and start.');self.station=tk.StringVar(value='Station: not connected');self.count=tk.StringVar(value='Candidates: 0 • Reports accepted: 0');self.candidates=0;self.sent=0
         for row,v in [(9,self.status),(10,self.station),(11,self.count)]:ttk.Label(panel,textvariable=v,wraplength=530).grid(row=row,columnspan=2,sticky='w',pady=2)
         ttk.Button(panel,text='Privacy and account data',command=lambda:webbrowser.open(BASE+'/account/data')).grid(row=12,columnspan=2,sticky='w',pady=5)
+        ttk.Label(panel,text='Private latitude, longitude (optional)').grid(row=13,column=0,sticky='w')
+        ttk.Entry(panel,textvariable=self.location).grid(row=13,column=1,sticky='ew')
+        ttk.Label(panel,textvariable=self.aim,wraplength=530).grid(row=14,columnspan=2,sticky='w')
         root.protocol('WM_DELETE_WINDOW',self.close);root.after(80,self.poll)
     def start(self):
         if self.session is not None:return
@@ -238,11 +295,15 @@ class App:
             report=self.report.get()
             if report and (not 2<=len(name)<=70 or any(ord(c)<32 for c in name) or not re.fullmatch(r"[A-Za-z0-9 .,'()/_-]{1,80}",country)):
                 raise ValueError('Enter a valid station name and country.')
+            lat=lon=None
+            if report and self.location.get().strip():
+                lat,lon=map(float,self.location.get().split(','))
+                if not (-90<=lat<=90 and -180<=lon<=180):raise ValueError('Enter valid latitude, longitude.')
             ident=None
             if report:
-                if not messagebox.askyesno('Reporting consent','Send station name, country, camera status and locally screened motion measurements to NightScanners over HTTPS? No images, audio, GPS coordinates or public map location are sent. The station may be linked to your account using its private claim code. Stop ends reporting (an in-flight request may finish).',default='no'):return
+                if not messagebox.askyesno('Reporting consent','Send station name, country, camera status and locally screened motion measurements, point positions and any coordinates you entered to NightScanners over HTTPS for private pointing calibration? Images and audio stay on this computer. The station may be linked to your account using its private claim code. Stop ends reporting (an in-flight request may finish).',default='no'):return
                 ident=identity();self.claim=ident['claim']
-            self.session=Session(index,{'name':name,'country':country,'latitude':None,'longitude':None},report,ident,self.messages)
+            self.session=Session(index,{'name':name,'country':country,'latitude':lat,'longitude':lon},report,ident,self.messages)
             self.start_btn.configure(state='disabled');self.stop_btn.configure(state='normal');self.status.set('Starting camera…' if report else 'Local only — no network reporting.');self.session.start()
         except (ValueError,OSError) as e:messagebox.showerror('Setup error',str(e))
     def stop(self):
@@ -258,6 +319,7 @@ class App:
             while True:
                 kind,value=self.messages.get_nowait()
                 if kind=='status':self.status.set(value)
+                elif kind=='aim':self.aim.set(value)
                 elif kind=='station':self.station.set('Station: '+value)
                 elif kind=='event':self.candidates+=1
                 elif kind=='sent':self.sent+=1

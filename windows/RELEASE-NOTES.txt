@@ -1,3 +1,4 @@
+0.1.2-alpha adds automatic private station pointing calibration using point coordinates.
 NightScanners station software
 SPDX-License-Identifier: MPL-2.0
 
