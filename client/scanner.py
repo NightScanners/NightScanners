@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import time, collections, subprocess, secrets, shutil, signal, threading, queue
+import math,time, collections, subprocess, secrets, shutil, signal, threading, queue
 from datetime import datetime,timezone
 from common import ROOT, STATUS, EVENTS, VERSION, LINK, config, validate, read_json, atomic_json, angles
 from calibration_client import Calibration
@@ -33,11 +33,15 @@ def status(state,**kw):
     link=read_json(LINK,{}) or {}
     public_link={k:v for k,v in link.items() if k not in ("token_hash","profile_hash")}
     atomic_json(STATUS,dict(version=VERSION,state=state,time=utc(),network=public_link,**kw))
-def motion(gray,bg,threshold):
+def motion(gray,bg,threshold,night=False):
     diff=gray.astype(np.float32)-bg
     med=float(np.median(diff));noise=max(1.,float(np.median(np.abs(diff-med)))*1.4826)
-    if abs(med)>8 or float((np.abs(diff-med)>max(threshold,5*noise)).mean())>.10:return None
-    mask=((diff-med)>max(threshold,5*noise)).astype(np.uint8)*255
+    # Lower only the intensity floor for genuinely dark, low-noise frames.
+    # Keep the global-shift and five-sigma noise gates at all times.
+    floor=max(6.,threshold*.65) if night and float(np.median(gray))<=60 else threshold
+    gate=max(floor,5*noise)
+    if abs(med)>8 or float((np.abs(diff-med)>gate).mean())>.10:return None
+    mask=((diff-med)>gate).astype(np.uint8)*255
     n,labels,stats,centers=cv2.connectedComponentsWithStats(mask,8)
     candidates=[]
     for i in range(1,n):
@@ -121,7 +125,7 @@ def run_camera(c):
     auto=AutoCamera(c)
     calibration=Calibration()
     bg=None;ring=collections.deque(maxlen=c["fps"]*2);event=None
-    start=time.monotonic();last_status=0;last_check=0;last_event=-100;hit=0;fail=0;count=0;last_digest=None;unchanged_since=start
+    start=time.monotonic();last_status=0;last_check=0;last_event=-100;hit=0;fail=0;count=0;last_digest=None;unchanged_since=start;previous_center=None
     try:
         while not stop.is_set():
             tick=time.monotonic()
@@ -135,7 +139,7 @@ def run_camera(c):
                 stop.wait(.3);continue
             fail=0
             auto.sample(frame,clock_ok)
-            calibration.sample(frame,c,clock_ok)
+            calibration.sample(frame,c,clock_ok,auto.state)
             aspect=frame.shape[1]/frame.shape[0]
             frame=cv2.resize(frame,(640,480),interpolation=cv2.INTER_AREA)
             gray=cv2.cvtColor(cv2.resize(frame,(320,240)),cv2.COLOR_BGR2GRAY)
@@ -143,11 +147,15 @@ def run_camera(c):
             changed=cv2.countNonZero(cv2.threshold(cv2.absdiff(gray,cv2.convertScaleAbs(bg)),c["sensitivity"],255,cv2.THRESH_BINARY)[1])/gray.size
             if changed>.25 and calibration.solution:
                 calibration.invalidate("scene changed; recalibration required")
-            center=motion(gray,bg,c["sensitivity"])
+            night=auto.state.get("mode")=="night" and float(gray.mean())<=60
+            center=motion(gray,bg,c["sensitivity"],night=night)
             if changed>.10 or time.monotonic()-auto.last_change<2.5:center=None
 
             cv2.accumulateWeighted(gray,bg,.035)
-            hit=hit+1 if center else 0
+            if center is None:hit=0
+            elif previous_center is None or math.hypot(center[0]-previous_center[0],center[1]-previous_center[1])>45:hit=1
+            else:hit+=1
+            previous_center=center
             if event and center and len(event["samples"])<40 and (not event["samples"] or tick-event["start"]-event["samples"][-1][0]>=.18):
                 last_point=event["samples"][-1]
                 dt=tick-event["start"]-last_point[0]
@@ -158,7 +166,7 @@ def run_camera(c):
                 if tick-event["start"]>=8 or len(event["frames"])>=c["fps"]*11:
                     save_event(event["frames"],c,event["utc"],event["center"],tick-event["start"],event["aspect"],event["solution"] if event["key"]==calibration.key else None,event["samples"])
                     count+=1;event=None;last_event=tick
-            elif tick-start>10 and tick-last_event>12 and hit>=2:
+            elif tick-start>10 and tick-last_event>12 and hit>=(3 if night else 2):
                 event={"frames":list(ring)+[frame.copy()],"start":tick,"utc":utc(),"center":center,"aspect":aspect,"solution":calibration.event_solution(utc()),"key":calibration.key,"samples":[[0.,round(center[0],2),round(center[1],2)]]}
             ring.append(frame.copy())
             if tick-last_status>2:

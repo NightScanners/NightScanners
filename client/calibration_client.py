@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import cv2
 import numpy as np
 from common import config,send,ROOT,atomic_json
-from star_extract import extract_stars,gray_frame,coarse_scene,scene_changed,STACK_COUNT,STACK_INTERVAL
+from star_extract import extract_stars,gray_frame,coarse_scene,scene_changed,STACK_COUNT,STACK_INTERVAL,unsuitable_star_frame
 class Calibration:
     def __init__(self):
         self.key=secrets.token_hex(16);self.frames=[];self.last_frame=0.;self.next_attempt=0.
@@ -15,7 +15,7 @@ class Calibration:
     def invalidate(self,reason):
         self.solution=None;self.key=secrets.token_hex(16);self.frames=[];self.next_attempt=time.monotonic()+10;self.scene=None;self.reference=None;self.solve_reference=None;self.first_capture=None
         self.status={"state":reason}
-    def sample(self,raw,c,clock_ok):
+    def sample(self,raw,c,clock_ok,camera_profile=None):
         if not(c["share"] and c["token"] and c.get("auto_calibrate",True)):
             self.solution=None;self.frames=[];self.status={"state":"automatic calibration off"};return
         t=time.monotonic()
@@ -35,6 +35,9 @@ class Calibration:
         if not self.frames and not clock_ok():
             self.status={"state":"waiting for synchronized UTC clock"};self.next_attempt=t+60;return
         gray=gray_frame(cv2.resize(raw,(width,height),interpolation=cv2.INTER_AREA))
+        reason=unsuitable_star_frame(gray,camera_profile)
+        if reason:
+            self.invalidate(reason);self.next_attempt=t+60;return
         small=coarse_scene(gray)
         if self.scene is not None and scene_changed(self.scene,small):
             self.invalidate("camera or brightness changed during star stack");return

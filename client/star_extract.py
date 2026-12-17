@@ -1,11 +1,21 @@
 import cv2
 import numpy as np
 
-STACK_COUNT=12
+STACK_COUNT=20
 STACK_INTERVAL=.65
 
 def gray_frame(frame):
     return cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY) if frame.ndim==3 else frame
+
+def unsuitable_star_frame(gray,profile=None):
+    profile=profile or {}
+    if profile.get("mode")=="day":
+        sun=profile.get("sun_elevation")
+        if isinstance(sun,(int,float)) and sun>=-3:
+            return "daylight; waiting for darker sky"
+    if float(np.median(gray))>145 or float((gray>=250).mean())>.15:
+        return "bright or saturated scene; waiting for clear dark sky"
+    return None
 
 def coarse_scene(gray):
     return cv2.resize(gray,(64,48),interpolation=cv2.INTER_AREA).astype(np.float32)
