@@ -327,6 +327,18 @@ class StormVideo:
             except queue.Full:return
             self.worker.join(timeout=4)
 
+def encode_preview(source, fallback, night):
+    if night:
+        height, width = source.shape[:2]
+        scale = min(1., 1920 / width, 1080 / height)
+        if scale < 1:
+            source = cv2.resize(source, (max(1, round(width * scale)), max(1, round(height * scale))), interpolation=cv2.INTER_AREA)
+        for quality in (100, 95):
+            ok, encoded = cv2.imencode(".jpg", source, [cv2.IMWRITE_JPEG_QUALITY, quality])
+            if ok and encoded.nbytes <= 200 * 1024:
+                return True, encoded
+    return cv2.imencode(".jpg", fallback, [cv2.IMWRITE_JPEG_QUALITY, 75])
+
 def run_camera(c,recorder,clock):
     cap=cv2.VideoCapture(c["device"],cv2.CAP_V4L2)
     if not cap.isOpened():cap.release();raise RuntimeError("camera not available")
@@ -359,6 +371,7 @@ def run_camera(c,recorder,clock):
             last_receipt=received;receipt_window.append(received);frame_count+=1
             auto.sample(frame,clock.synced)
             calibration.sample(frame,c,clock.synced,auto.state)
+            preview_source=frame if tick-last_status>2 else None
             aspect=frame.shape[1]/frame.shape[0]
             frame=cv2.resize(frame,(640,480),interpolation=cv2.INTER_AREA)
             rate=(len(receipt_window)-1)/(received-receipt_window[0]) if len(receipt_window)>1 and received>receipt_window[0] else target
@@ -425,7 +438,7 @@ def run_camera(c,recorder,clock):
                 event={"frames":normal_preframes(ring,received)+[(received,frame)],"next_record":received+.125,"start":received,"utc":received_utc,"center":center,"aspect":aspect,"solution":calibration.event_solution(received_utc),"key":calibration.key,"samples":[[0.,round(center[0],2),round(center[1],2)]]}
             ring.append((received,frame))
             if tick-last_status>2:
-                ok,buf=cv2.imencode(".jpg",frame,[cv2.IMWRITE_JPEG_QUALITY,75])
+                ok,buf=encode_preview(preview_source,frame,night)
                 if ok:
                     p=ROOT/".preview.tmp";p.write_bytes(buf.tobytes());p.replace(ROOT/"preview.jpg")
                 import hashlib
