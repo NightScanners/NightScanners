@@ -14,9 +14,13 @@ def show():
     if r.get("detail"):print("Connection detail:",r["detail"])
     if c.get("enroll") and c.get("claim"):
         print("Private website claim code:",c["claim"])
-        print("Keep this code private. Claim your station at https://nightscanners.com/station/claim when public HTTPS is available.")
+        print("Keep this code private. Claim your station at https://nightscanners.com/station/claim on the secure website.")
     print("Status/preview from a PC: ssh -L 8765:127.0.0.1:8765 YOUR_USER@YOUR_PI_IP")
     print("Then browse http://127.0.0.1:8765 on that PC.")
+    print("Private media: snapshots", "on" if c["preview_share"] else "off", "| event clips", "on" if c["clip_share"] else "off")
+    if r.get("station_id"):print("Website camera page: https://nightscanners.com/station/"+str(r["station_id"])+"/media")
+    if r.get("media"):print("Media status:",r["media"])
+    print("Run nightscanners-media to change upload consent.")
 def configure():
     c=config()
     print("\n=== NightScanners station setup ===")
@@ -28,7 +32,7 @@ def configure():
     c["device"]=field("Camera device",c["device"])
     c["enabled"]=yes("I have aimed the camera at clear sky. Enable local scanning?",c["enabled"])
     print("Reporting sends station name, country, camera status, event timestamps and (if calibrated) angles.")
-    print("Star calibration sends compact star positions, not images. Clips remain on this Pi.")
+    print("Star calibration sends compact star positions, not images. Clips remain local unless private media uploads are separately enabled.")
     c["share"]=yes("Connect this station to NightScanners and report metadata?",c["share"])
     if c["share"]:
         if c["token"] and not c.get("enroll"):
@@ -45,7 +49,16 @@ def configure():
             c["public_map"]=yes("Allow approximate public map location after approval?",c.get("public_map",False))
         c["auto_calibrate"]=True
     c=prepare_link(c)
-    atomic_json(CONFIG,c)
+    if c["enabled"] and c["share"]:
+        print("Optional private media requires claiming the station at nightscanners.com.")
+        print("Confirm a sky-only view again before enabling image or video uploads.")
+        if yes("I confirm there are no people or private areas in the camera view"):
+            preview=yes("Upload a private camera snapshot approximately every 30 seconds?")
+            clips=yes("Upload private motion video clips automatically?")
+            set_media_flags(c,preview,clips,renew=True)
+        else:set_media_flags(c,False,False)
+    else:set_media_flags(c,False,False)
+    atomic_json(CONFIG,validate(c))
     print("\nSettings saved. The scanner and website link run automatically.")
     show()
 if __name__=="__main__":

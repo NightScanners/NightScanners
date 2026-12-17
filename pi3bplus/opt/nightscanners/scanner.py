@@ -86,6 +86,11 @@ def save_event(frames,c,first,center,duration,aspect,calibration):
             if "calibration_id" not in obs and "azimuth" not in obs:obs=None
             import hashlib
             atomic_json(dst/"report.json",{"token_hash":hashlib.sha256(c["token"].encode()).hexdigest(),"motion":body,"observation":obs})
+            if c.get("clip_share") and c.get("media_epoch"):
+                current=config()
+                if current.get("clip_share") and current.get("media_epoch")==c["media_epoch"] and current.get("share") and current.get("enabled") and current.get("token")==c["token"]:
+                    atomic_json(dst/"media.json",{"token_hash":hashlib.sha256(c["token"].encode()).hexdigest(),"media_epoch":c["media_epoch"],"event_id":ident})
+
         prune(c["quota_mb"])
     except Exception:
         shutil.rmtree(tmp,ignore_errors=True)

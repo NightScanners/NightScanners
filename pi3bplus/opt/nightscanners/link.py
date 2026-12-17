@@ -2,6 +2,7 @@
 import time, hashlib, signal, threading
 from datetime import datetime,timezone
 from common import *
+from media_client import report_preview,report_clip
 stop=threading.Event()
 signal.signal(signal.SIGTERM,lambda *args:stop.set())
 signal.signal(signal.SIGINT,lambda *args:stop.set())
@@ -76,8 +77,18 @@ def cycle():
     r=send("device/telemetry",c["token"],{"camera_state":camera_state(),"version":VERSION,"clock_synchronized":True})
     if not r.get("ok"):
         link_state(state="connection retry",detail=str(r.get("error","no response")),station_id=previous.get("station_id"),token_hash=previous.get("token_hash"),profile_hash=previous.get("profile_hash"),claimed=previous.get("claimed",False));return 30
+    media={"preview":"off","clips":"off"}
+    if c.get("preview_share") or c.get("clip_share"):
+        if not r.get("claimed"):
+            media={"preview":"claim station first","clips":"claim station first"}
+        elif r.get("media_paused"):
+            media={"preview":"paused by owner on website","clips":"paused by owner on website"}
+        else:
+            if c.get("preview_share"):media["preview"]=report_preview(c)
     count=report_events(c,r["state"])
-    link_state(state="connected",station_id=r["station_id"],review_state=r["state"],camera_state=camera_state(),token_hash=th,profile_hash=fingerprint,claimed=r.get("claimed",previous.get("claimed",False)),reports_sent_this_cycle=count)
+    if c.get("clip_share") and r.get("claimed") and not r.get("media_paused"):
+        media["clips"]=report_clip(c)
+    link_state(state="connected",station_id=r["station_id"],review_state=r["state"],camera_state=camera_state(),token_hash=th,profile_hash=fingerprint,claimed=r.get("claimed",previous.get("claimed",False)),reports_sent_this_cycle=count,media=media)
     return 30
 if __name__=="__main__":
     while not stop.is_set():

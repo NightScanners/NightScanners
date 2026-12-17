@@ -4,8 +4,8 @@ ROOT=Path("/var/lib/nightscanners")
 CONFIG=ROOT/"config.json"
 STATUS=ROOT/"status.json"
 EVENTS=ROOT/"events"
-VERSION="0.4.0-alpha"
-DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"calibrated":False,"token":"","quota_mb":1024}
+VERSION="0.5.0-alpha"
+DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"preview_share":False,"clip_share":False,"media_epoch":"","media_started":0,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"calibrated":False,"token":"","quota_mb":1024}
 def read_json(path,default=None):
     try:return json.loads(path.read_text())
     except (OSError,ValueError):return default
@@ -20,12 +20,29 @@ def atomic_json(path,value):
 def config():
     data=read_json(CONFIG,{})
     return dict(DEFAULT,**(data if isinstance(data,dict) else {}))
+def set_media_flags(d,preview,clips,renew=False):
+    import secrets,time
+    preview=bool(preview and d.get("enabled") and d.get("share"))
+    clips=bool(clips and d.get("enabled") and d.get("share"))
+    changed=(preview!=bool(d.get("preview_share")) or clips!=bool(d.get("clip_share")))
+    if preview or clips:
+        if changed or renew or not d.get("media_epoch"):
+            d["media_epoch"]=secrets.token_hex(16)
+            d["media_started"]=time.time()
+    else:
+        d["media_epoch"]="";d["media_started"]=0
+    d["preview_share"]=preview;d["clip_share"]=clips
+    return d
 def validate(d):
     if not re.fullmatch(r"/dev/video[0-9]{1,3}",d["device"]):raise ValueError("Use the correct /dev/videoN device.")
     for k,lo,hi in [("fps",3,10),("sensitivity",12,60),("azimuth",0,359.999),("elevation",20,90),("hfov",25,120),("roll",-180,180),("quota_mb",128,4096)]:
         x=float(d[k])
         if not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid "+k)
         d[k]=int(x) if k in ("fps","sensitivity","quota_mb") else x
+    if not d.get("enabled") or not d.get("share"):set_media_flags(d,False,False)
+    if d.get("preview_share") or d.get("clip_share"):
+        if not re.fullmatch(r"[a-f0-9]{32}",str(d.get("media_epoch",""))):raise ValueError("Run nightscanners-media to confirm upload consent.")
+        if not math.isfinite(float(d.get("media_started",0))) or float(d.get("media_started",0))<=0:raise ValueError("Invalid media consent timestamp.")
     if d["token"] and not re.fullmatch(r"ns_[A-Za-z0-9_-]{48}",d["token"]):raise ValueError("Invalid station token.")
     if d["share"] and not d["token"]:raise ValueError("Use automatic station enrollment or enter a station token before enabling reporting.")
     if d.get("enroll"):

@@ -1,4 +1,4 @@
-NIGHTSCANNERS 0.4.0-alpha — Raspberry Pi 3B+
+NIGHTSCANNERS 0.5.0-alpha — Raspberry Pi 3B+
 ================================================
 This image is a developer hardware-test release built on Raspberry Pi OS Lite.
 It contains no default password, shared device token, or private server key.
@@ -18,8 +18,8 @@ It contains no default password, shared device token, or private server key.
 4. Once online and the clock is synchronized, the image connects directly to
    Trader's NightScanners device endpoint using a dedicated built-in public
    trust certificate. No public website account is required to start reporting.
-   Device credentials are generated independently on the Pi. No images or clips
-   are uploaded automatically. Motion candidates are reported as raw metadata;
+   Device credentials are generated independently on the Pi. Private images and event clips can optionally be uploaded after you claim
+   the station and explicitly enable sky-only sharing. They are off by default. Motion candidates are reported as raw metadata;
    angular reports are submitted only with a fresh star solution or explicit
    operator-confirmed manual calibration. Unclaimed devices can report and are
    counted on the website, but their precise locations and individual reports
@@ -49,3 +49,13 @@ password hash) and an ssh marker on bootfs remain supported. A monitor and
 keyboard are recommended for this alpha. The new image has not yet been booted
 on a physical Pi in our tests. Motion detection is not automatic UFO identification.
 
+
+PRIVATE MEDIA: Sign in on https://nightscanners.com, use the claim code from
+nightscanners-status to claim the Pi, then run nightscanners-media after aiming
+the camera at clear sky. The private camera page refreshes every 30 seconds.
+It is not continuous video streaming. Download MJPEG AVI motion clips.
+Only new consented events are queued; the server limits clip size to 8 MiB,
+64 MiB per station, and 7 days retention. The latest JPEG expires after 24 hours.
+Before moving the camera run nightscanners-media off. To reenable after moving,
+run nightscanners-media and confirm the new sky-only view. Update coordinates via
+nightscanners-setup if the location changes.
