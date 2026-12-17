@@ -46,7 +46,7 @@ final class StormRecorder {
     private void append(RearCamera.Frame f){
         if(!segment.isEmpty()){
             RearCamera.Frame first=segment.get(0);
-            if(f.width!=first.width||f.height!=first.height||segment.size()>=90||
+            if(f.monoMs-segment.get(segment.size()-1).monoMs>2000||f.width!=first.width||f.height!=first.height||segment.size()>=90||
                bytes+f.jpeg.length>SEGMENT_BYTES||f.monoMs-first.monoMs>=8000)finish();
         }
         segment.add(f);bytes+=f.jpeg.length;
@@ -78,7 +78,17 @@ final class StormRecorder {
             String name="storm-"+Instant.ofEpochMilli(first.utcMs).toString().replace(':','-')+"-"+UUID.randomUUID().toString().substring(0,8)+".avi";
             tmp=File.createTempFile(".segment-",".part",directory);
             try(FileOutputStream out=new FileOutputStream(tmp)){out.write(data);}
-            if(!tmp.renameTo(new File(directory,name)))throw new java.io.IOException();
+            File saved=new File(directory,name);
+            if(!tmp.renameTo(saved)||saved.length()!=data.length)throw new java.io.IOException();
+            File receipt=new File(directory,name+".receipt");
+            File staging=File.createTempFile(".receipt-",".part",directory);
+            try{
+                try(FileOutputStream out=new FileOutputStream(staging)){
+                    String text="["+first.utcMs+","+(first.utcMs+last.monoMs-first.monoMs)+","+batch.size()+"]";
+                    out.write(text.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                }
+                if(!staging.renameTo(receipt))throw new java.io.IOException();
+            }finally{staging.delete();}
             error="";
         }catch(Exception e){error="Storm clip could not be saved; check available storage";}
         finally{if(tmp!=null)tmp.delete();}

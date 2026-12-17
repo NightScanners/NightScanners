@@ -20,7 +20,7 @@ import org.json.JSONObject;
 /** Authenticated outbound HTTPS only. Reporting is never started without the user's affirmative choice. */
 final class Reporter {
     static final String BASE="https://nightscanners.com";
-    static final String VERSION="android-0.1.7";
+    static final String VERSION="android-0.1.8";
     interface Listener {void status(String s);void registration(int stationId,boolean claimed,String claim);}
     interface CalibrationListener {void solution(JSONObject result);}
     static final class Profile {
@@ -28,6 +28,7 @@ final class Reporter {
         Profile(String n,String c,Double a,Double b,boolean m){name=n;country=c;lat=a;lon=b;media=m;}
     }
     static final class Reply {final int code;final JSONObject body;Reply(int c,JSONObject b){code=c;body=b;}}
+    volatile java.io.File stormDirectory;
     private final StationIdentity identity;
     private final Profile profile;
     private final Listener listener;
@@ -162,7 +163,27 @@ final class Reporter {
             heartbeatQueued=true;lastBeat=now;
             if(!enqueue(()->{try{
                 if(!enroll())return;
-                Reply r=post("device/telemetry",json("camera_state","scanning","version",VERSION,"clock_synchronized",clockSynced(),"camera_diagnostics",diagnostics));
+                JSONObject telemetry=json("camera_state","scanning","version",VERSION,"clock_synchronized",clockSynced(),"camera_diagnostics",diagnostics);
+                java.util.ArrayList<java.io.File> included=new java.util.ArrayList<>();
+                java.io.File directory=stormDirectory;
+                java.io.File[] files=directory==null?null:directory.listFiles((d,n)->n.endsWith(".avi.receipt"));
+                if(files!=null){
+                    java.util.Arrays.sort(files);
+                    JSONArray receipts=new JSONArray();
+                    for(java.io.File file:files){
+                        if(System.currentTimeMillis()-file.lastModified()>172800000L){file.delete();continue;}
+                        if(file.length()>200)continue;
+                        try{
+                            receipts.put(new JSONArray(new String(java.nio.file.Files.readAllBytes(file.toPath()),java.nio.charset.StandardCharsets.US_ASCII)));
+                            included.add(file);
+                        }catch(Exception ignored){}
+                        if(included.size()>=64)break;
+                    }
+                    if(!included.isEmpty())telemetry.put("storm_receipts",receipts);
+                }
+                Reply r=post("device/telemetry",telemetry);
+                if(r.body.optBoolean("ok")&&r.body.optBoolean("storm_receipts_ack"))
+                    for(java.io.File file:included)file.delete();
                 if(!r.body.optBoolean("ok")){
                     rejected(r);coordination=null;nextHeartbeat=retryAt(r,30);
                     listener.status("Report rejected (HTTP "+r.code+"); retry delayed.");return;

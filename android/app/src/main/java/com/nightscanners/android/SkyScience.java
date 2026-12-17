@@ -65,7 +65,7 @@ final class SkyScience {
         String id,hint;long start,utc;int w,h,triggerIndex;
         byte[] reference,trigger;ShortEventDetector.Probe probe;
     }
-    SkyScience(Reporter r,Listener l,java.io.File dir){storm=new StormRecorder(dir);reporter=r;listener=l;coordination=r!=null&&r.coordinationRequested()?new CoordinationRecorder(r,l):null;if(r==null||!r.hasLocation())calState="Optional coordinates needed for star calibration";}
+    SkyScience(Reporter r,Listener l,java.io.File dir){storm=new StormRecorder(dir);reporter=r;if(r!=null)r.stormDirectory=dir;listener=l;coordination=r!=null&&r.coordinationRequested()?new CoordinationRecorder(r,l):null;if(r==null||!r.hasLocation())calState="Optional coordinates needed for star calibration";}
     void stop(){active=false;storm.close();if(coordination!=null)coordination.stop();encoder.shutdownNow();starWorker.shutdownNow();}
     private static byte[] scale(byte[] src,int w,int h,int ow,int oh){
         byte[] out=new byte[ow*oh];
