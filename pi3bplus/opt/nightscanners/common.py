@@ -4,8 +4,8 @@ ROOT=Path("/var/lib/nightscanners")
 CONFIG=ROOT/"config.json"
 STATUS=ROOT/"status.json"
 EVENTS=ROOT/"events"
-VERSION="0.1.0-alpha"
-DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"calibrated":False,"token":"","quota_mb":1024}
+VERSION="0.2.0-alpha"
+DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"auto_calibrate":True,"calibrated":False,"token":"","quota_mb":1024}
 def read_json(path,default=None):
     try:return json.loads(path.read_text())
     except (OSError,ValueError):return default
@@ -44,11 +44,13 @@ def angles(px,py,w,h,c,aspect=None):
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*a,**k):return None
 def send(path,token,body):
-    if path not in ("station/heartbeat","observations"):raise ValueError("bad endpoint")
-    req=urllib.request.Request("https://nightscanners.com/api/v1/"+path,data=json.dumps(body).encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","User-Agent":"NightScanners/"+VERSION})
+    if path not in ("station/heartbeat","observations","calibrations") and not re.fullmatch(r"calibrations/[0-9]+",path):raise ValueError("bad endpoint")
+    req=urllib.request.Request("https://nightscanners.com/api/v1/"+path,data=json.dumps(body).encode() if body is not None else None,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","User-Agent":"NightScanners/"+VERSION})
     try:
         with urllib.request.build_opener(NoRedirect).open(req,timeout=7) as response:
             return json.loads(response.read(32768))
-    except urllib.error.HTTPError as e:return {"error":"HTTP "+str(e.code)}
+    except urllib.error.HTTPError as e:
+        try:return json.loads(e.read(32768))
+        except (ValueError,OSError):return {"error":"HTTP "+str(e.code)}
     except (OSError,ValueError):return {"error":"secure connection unavailable"}
 

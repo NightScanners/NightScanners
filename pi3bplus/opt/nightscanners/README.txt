@@ -1,4 +1,4 @@
-NIGHTSCANNERS — Raspberry Pi 3B+ developer alpha 0.1.0
+NIGHTSCANNERS — Raspberry Pi 3B+ developer alpha 0.2.0
 ====================================================
 This is a modified official Raspberry Pi OS Lite (32-bit Trixie) SD card image.
 It includes the NightScanners station application and boot services.
@@ -26,8 +26,7 @@ No shared password, SSH key, station token, or personal data is installed.
    the page to view status and preview. Local clips are quota-limited.
 5. Network reporting is optional and off by default. Once NightScanners.com
    HTTPS registration is available, create a station and enter its token.
-   Approved stations may submit provisional angular metadata only after
-   calibration is operator-confirmed and the system clock synchronized.
+   Enable automatic star calibration in the local setup page. Enter accurate\n   private station latitude/longitude during registration. The Pi extracts\n   point sources from three sky frames and sends only their coordinates and\n   brightness, not images. Trader solves the star pattern and returns\n   true bearing, elevation, field of view, rotation, and fit residual.\n   Approved stations can report pixel coordinates with a recent solution.\n   If no reliable solution is available, auto mode records locally only.\n   Manual fallback is available only with auto calibration disabled and\n   operator-confirmed pointing. The system clock must be synchronized.
    No video or stills are uploaded. Unapproved stations can heartbeat.
 6. Troubleshooting on the Pi:
       systemctl status nightscanners-web nightscanners-scanner

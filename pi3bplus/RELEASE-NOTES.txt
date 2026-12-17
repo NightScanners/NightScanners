@@ -1,6 +1,6 @@
 NightScanners station software
 SPDX-License-Identifier: MPL-2.0
 
-NightScanners station application, installed scripts, and service files extracted directly from nightscanners-pi3bplus-0.1.0-alpha.img. Raspberry Pi OS packages retain their own licenses. The original image includes its OS package notices under /usr/share/doc.
+NightScanners station application, installed scripts, and service files extracted directly from nightscanners-pi3bplus-0.2.0-alpha.img. Raspberry Pi OS packages retain their own licenses. The original image includes its OS package notices under /usr/share/doc.
 
 NightScanners-authored source files in this archive are offered under MPL-2.0. External dependencies and system components retain their respective licenses. Original source bytes are preserved.
