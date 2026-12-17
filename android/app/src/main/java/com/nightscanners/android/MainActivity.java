@@ -100,7 +100,7 @@ public final class MainActivity extends Activity {
         });
         setContentView(sc);sc.requestApplyInsets();
         add(content,text("NIGHTSCANNERS",27,FG,true),-2,3);
-        add(content,text("NightScanners 0.1.6  •  Free  •  Rear camera only",13,ACCENT,true),-2,8);
+        add(content,text("NightScanners 0.1.7  •  Free  •  Rear camera only",13,ACCENT,true),-2,8);
         updateState=text("Software update status",13,MUTED,false);add(content,updateState,-2,8);
         LinearLayout cam=panel();
         cameraState=text("Camera stopped",18,FG,true);add(cam,cameraState,-2,8);
@@ -157,6 +157,9 @@ public final class MainActivity extends Activity {
         CheckBox autoCheck=new CheckBox(this);autoCheck.setTextColor(FG);autoCheck.setText("Automatically check for new releases");autoCheck.setChecked(prefs.getBoolean("auto_release_check",true));
         autoCheck.setOnCheckedChangeListener((b,enabled)->{prefs.edit().putBoolean("auto_release_check",enabled).apply();if(enabled)automaticReleaseCheck();else updateState.setText("Automatic update checks off.");});
         if(!play){add(updates,autoCheck,-2,6);add(updates,button("Check for updates",false,v->checkRelease(true)),-2,6);}
+        Intent selfUpdate=new Intent().setClassName(this,getPackageName()+".WebsiteUpdates");
+        if(!play&&getPackageManager().resolveActivity(selfUpdate,0)!=null)
+            add(updates,button("Automatic updates",false,v->startActivity(selfUpdate)),-2,0);
         updateLink=button(play?"Open Google Play":"Official Android download",false,v->openUpdatePage());add(updates,updateLink,-2,0);
         add(content,updates,-2,0);
         // Restore the private claim code only; do not connect or enroll on app launch.
