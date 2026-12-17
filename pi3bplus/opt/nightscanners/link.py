@@ -74,7 +74,12 @@ def cycle():
         if not r.get("ok"):
             link_state(state="enrollment retry",detail=str(r.get("error","no response")));return 30
         previous=dict(station_id=r["station_id"],token_hash=th,profile_hash=fingerprint,claimed=r.get("claimed",False))
-    r=send("device/telemetry",c["token"],{"camera_state":camera_state(),"version":VERSION,"clock_synchronized":True})
+    cs=camera_state()
+    body={"camera_state":cs,"version":VERSION,"clock_synchronized":True}
+    if cs=="scanning":
+        st=read_json(STATUS,{}) or {}
+        if isinstance(st.get("camera_profile"),dict):body["camera_diagnostics"]=st["camera_profile"]
+    r=send("device/telemetry",c["token"],body)
     if not r.get("ok"):
         link_state(state="connection retry",detail=str(r.get("error","no response")),station_id=previous.get("station_id"),token_hash=previous.get("token_hash"),profile_hash=previous.get("profile_hash"),claimed=previous.get("claimed",False));return 30
     media={"preview":"off","clips":"off"}

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec sudo -u nightscanners /usr/bin/python3 /opt/nightscanners/camera_cli.py "$@"

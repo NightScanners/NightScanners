@@ -1,4 +1,4 @@
-NIGHTSCANNERS 0.5.0-alpha — Raspberry Pi 3B+
+NIGHTSCANNERS 0.6.0-alpha — Raspberry Pi 3B+
 ================================================
 This image is a developer hardware-test release built on Raspberry Pi OS Lite.
 It contains no default password, shared device token, or private server key.
@@ -59,3 +59,13 @@ Only new consented events are queued; the server limits clip size to 8 MiB,
 Before moving the camera run nightscanners-media off. To reenable after moving,
 run nightscanners-media and confirm the new sky-only view. Update coordinates via
 nightscanners-setup if the location changes.
+
+VERSION 0.6: adaptive day/twilight/night exposure, 12-frame star extraction,
+local motion metrics, event screening and camera health reporting.
+Use nightscanners-camera status, auto, manual, focus NUMBER or focus clear.
+Focus values require operator verification. Automatic controls depend on camera support.
+Private sky context: sign in and open Sky intelligence. Candidate orbital
+matches require a reliable star calibration and timestamped sky samples.
+Aircraft matching requires an authorized provider; no live aircraft feed is enabled.
+Signed client updates: nightscanners-update check or apply. To opt in to
+automatic signed updates run nightscanners-update enable; disable to turn off.

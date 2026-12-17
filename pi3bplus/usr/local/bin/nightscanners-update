@@ -1,0 +1,2 @@
+#!/bin/sh
+exec sudo /usr/bin/python3 /opt/nightscanners/update_client.py "$@"

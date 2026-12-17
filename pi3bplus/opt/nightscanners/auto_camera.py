@@ -1,0 +1,119 @@
+"""Conservative, camera-supported automatic exposure. No guessed V4L2 controls."""
+import datetime,math,queue,re,subprocess,threading,time
+import cv2
+import numpy as np
+
+def solar_altitude(when,lat,lon):
+    if lat is None or lon is None:return None
+    # NOAA-style fractional year approximation, enough for day/night switching.
+    t=when.astimezone(datetime.timezone.utc)
+    g=2*math.pi/365*(t.timetuple().tm_yday-1+(t.hour+t.minute/60-12)/24)
+    eq=229.18*(.000075+.001868*math.cos(g)-.032077*math.sin(g)-.014615*math.cos(2*g)-.040849*math.sin(2*g))
+    dec=.006918-.399912*math.cos(g)+.070257*math.sin(g)-.006758*math.cos(2*g)+.000907*math.sin(2*g)-.002697*math.cos(3*g)+.00148*math.sin(3*g)
+    ha=math.radians(((t.hour*60+t.minute+t.second/60+eq+4*lon)%1440)/4-180)
+    p=math.radians(lat)
+    return math.degrees(math.asin(max(-1,min(1,math.sin(p)*math.sin(dec)+math.cos(p)*math.cos(dec)*math.cos(ha)))))
+def profile(sun,mean,p95,previous=None):
+    if sun is not None:
+        if sun>=-3:return "day"
+        if sun<=-12:return "night"
+        return "twilight"
+    if mean>100 or p95>220:return "day"
+    if mean<28 and p95<70:return "night"
+    return previous or "twilight"
+def controls(device):
+    r=subprocess.run(["/usr/bin/v4l2-ctl","-d",device,"--list-ctrls-menus"],capture_output=True,text=True,timeout=4,check=True)
+    out={};current=None
+    for line in r.stdout.splitlines():
+        m=re.match(r"\s*([a-z0-9_]+)\s+0x[0-9a-f]+\s+\(([^)]+)\)\s*:\s*(.*)",line,re.I)
+        if m:
+            name,kind,tail=m.groups();current={"kind":kind,"menus":{}}
+            for key,val in re.findall(r"(min|max|step|value)=(-?\d+)",tail):current[key]=int(val)
+            out[name]=current
+        else:
+            m=re.match(r"\s*(\d+):\s*(.+)",line)
+            if m and current is not None:current["menus"][int(m[1])]=m[2].lower()
+    return out
+def clamp(v,c):
+    lo,hi=c.get("min",0),c.get("max",1)
+    step=max(1,c.get("step",1))
+    return max(lo,min(hi,lo+round((v-lo)/step)*step))
+class AutoCamera:
+    def __init__(self,c):
+        self.c=c;self.device=c["device"];self.active=True;self.last=0.;self.mode=None
+        self.q=queue.Queue(maxsize=1);self.state={"mode":"initializing"};self.last_change=0.
+        self.thread=threading.Thread(target=self._work,daemon=True);self.thread.start()
+    def close(self):
+        self.active=False
+        self.thread.join(timeout=5)
+    def sample(self,frame,utc_synced):
+        if not self.c.get("auto_camera",True):
+            self.state={"mode":"manual controls preserved"};return
+        now=time.monotonic()
+        if now-self.last<12:return
+        self.last=now
+        g=cv2.cvtColor(cv2.resize(frame,(160,120),interpolation=cv2.INTER_AREA),cv2.COLOR_BGR2GRAY)
+        mean=float(g.mean());p95=float(np.percentile(g,95));sat=float((g>=250).mean())
+        sun=solar_altitude(datetime.datetime.now(datetime.timezone.utc),self.c.get("latitude"),self.c.get("longitude")) if utc_synced() else None
+        try:self.q.put_nowait((mean,p95,sat,sun))
+        except queue.Full:pass
+    def set(self,name,val,available):
+        if not self.active or name not in available:return False
+        ctl=available[name]
+        if ctl.get("menus"):
+            if val not in ctl["menus"]:return False
+        else:val=clamp(val,ctl)
+        if val==ctl.get("value"):return False
+        r=subprocess.run(["/usr/bin/v4l2-ctl","-d",self.device,"--set-ctrl="+name+"="+str(val)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=4)
+        if r.returncode==0:ctl["value"]=val;return True
+        return False
+    def _work(self):
+        while self.active:
+            try:mean,p95,sat,sun=self.q.get(timeout=1)
+            except queue.Empty:continue
+            try:
+                a=controls(self.device)
+                desired=profile(sun,mean,p95,self.mode)
+                changed=False
+                if not self.active:break
+                auto=a.get("auto_exposure",{})
+                modes=auto.get("menus",{})
+                normal=next((k for k,v in modes.items() if "aperture priority" in v),None)
+                if normal is None:normal=next((k for k,v in modes.items() if "auto mode" in v or "automatic" in v),None)
+                manual=next((k for k,v in modes.items() if "manual" in v),None)
+                if desired=="day" and normal is not None:
+                    changed|=self.set("auto_exposure",normal,a)
+                    changed|=self.set("exposure_dynamic_framerate",1,a)
+                    # Preserve operator-confirmed focus, otherwise allow daylight autofocus.
+                    if self.c.get("night_focus") is None:changed|=self.set("focus_automatic_continuous",1,a)
+                elif desired in ("night","twilight") and manual is not None:
+                    changed|=self.set("exposure_dynamic_framerate",1,a)
+                    changed|=self.set("auto_exposure",manual,a)
+                    e=a.get("exposure_time_absolute");g=a.get("gain")
+                    if e and "min" in e and "max" in e:
+                        ev=e.get("value",e["min"])
+                        if sat>.06 or mean>110 or p95>245:ev=max(e["min"],ev*.65)
+                        elif mean<26 and p95<110:ev=min(e["max"],max(ev+e.get("step",1),ev*1.6))
+                        changed|=self.set("exposure_time_absolute",ev,a)
+                    if g and "min" in g and "max" in g:
+                        gv=g.get("value",g["min"]);step=max(1,round((g["max"]-g["min"])*.15))
+                        if sat>.06 or mean>110 or p95>245:gv-=step
+                        elif mean<24 and p95<100:gv+=step
+                        changed|=self.set("gain",gv,a)
+                    focus=self.c.get("night_focus")
+                    if focus is not None and "focus_absolute" in a:
+                        changed|=self.set("focus_automatic_continuous",0,a)
+                        changed|=self.set("focus_absolute",int(focus),a)
+                self.mode=desired
+                # Read actual driver state: requests may be clamped by camera firmware.
+                if changed:
+                    self.last_change=time.monotonic()
+                    a=controls(self.device)
+                self.state={"mode":desired,"mean":round(mean,2),"p95":round(p95,1),"saturated_fraction":round(sat,4),
+                            "sun_elevation":round(sun,2) if sun is not None else None,
+                            "controls":{k:v.get("value") for k,v in a.items() if k in ("gain","auto_exposure","exposure_time_absolute","focus_absolute","focus_automatic_continuous","exposure_dynamic_framerate")},
+                            "note":"driver readback; manual focus only when operator supplied"}
+            except (OSError,ValueError,subprocess.SubprocessError):
+                self.state={"mode":"controls unavailable; preserving camera defaults"}
+            finally:self.q.task_done()
+

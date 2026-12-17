@@ -4,8 +4,8 @@ ROOT=Path("/var/lib/nightscanners")
 CONFIG=ROOT/"config.json"
 STATUS=ROOT/"status.json"
 EVENTS=ROOT/"events"
-VERSION="0.5.0-alpha"
-DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"preview_share":False,"clip_share":False,"media_epoch":"","media_started":0,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"calibrated":False,"token":"","quota_mb":1024}
+VERSION="0.6.0-alpha"
+DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"preview_share":False,"clip_share":False,"media_epoch":"","media_started":0,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"auto_camera":True,"night_focus":None,"calibrated":False,"token":"","quota_mb":1024}
 def read_json(path,default=None):
     try:return json.loads(path.read_text())
     except (OSError,ValueError):return default
@@ -43,6 +43,10 @@ def validate(d):
     if d.get("preview_share") or d.get("clip_share"):
         if not re.fullmatch(r"[a-f0-9]{32}",str(d.get("media_epoch",""))):raise ValueError("Run nightscanners-media to confirm upload consent.")
         if not math.isfinite(float(d.get("media_started",0))) or float(d.get("media_started",0))<=0:raise ValueError("Invalid media consent timestamp.")
+    if d.get("night_focus") is not None:
+        x=float(d["night_focus"])
+        if not math.isfinite(x) or not 0<=x<=100000:raise ValueError("Invalid manual night focus.")
+        d["night_focus"]=int(x)
     if d["token"] and not re.fullmatch(r"ns_[A-Za-z0-9_-]{48}",d["token"]):raise ValueError("Invalid station token.")
     if d["share"] and not d["token"]:raise ValueError("Use automatic station enrollment or enter a station token before enabling reporting.")
     if d.get("enroll"):

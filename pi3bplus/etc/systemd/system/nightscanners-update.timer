@@ -1,0 +1,10 @@
+[Unit]
+Description=NightScanners signed client update check
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=6h
+RandomizedDelaySec=30min
+Unit=nightscanners-update.service
+[Install]
+WantedBy=timers.target
+
