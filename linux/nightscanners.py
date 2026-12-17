@@ -22,7 +22,7 @@ from tkinter import ttk, messagebox
 import cv2
 import numpy as np
 
-VERSION = '0.1.0-desktop-alpha'
+VERSION = '0.1.1-desktop-alpha'
 BASE = 'https://nightscanners.com'
 ROOT = (Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'NightScanners' if os.name == 'nt'
         else Path(os.environ.get('XDG_DATA_HOME', str(Path.home()/'.local/share'))) / 'nightscanners')

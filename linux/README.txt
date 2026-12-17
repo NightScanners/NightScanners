@@ -1,4 +1,4 @@
-NIGHTSCANNERS — Desktop 0.1.0 alpha
+NIGHTSCANNERS — Desktop 0.1.1 alpha
 Official service target: https://nightscanners.com
 
 This is a developer-preview Python desktop client, not a signed native installer.
@@ -49,8 +49,22 @@ and end-to-end live registration still require manual testing. The live API
 contract and public health endpoint were checked on 2026-12-10. No live test
 station was created. No automatic plate solving, calibrated sky coordinates,
 aircraft/satellite matching, private clip/preview uploads, background service,
-or automatic updates are implemented in this desktop preview. Motion candidates
+are implemented in this desktop preview. Motion candidates
 are not scientifically verified objects. The camera number must be chosen by the
 operator (not automatic rear-camera selection). Network failures can discard
 queued events; the alpha has no offline replay. The desktop app is not a full
 replacement for the Pi client. Source is included for review.
+
+SIGNED AUTOMATIC UPDATES
+Updates are enabled by default. The launcher checks the official signed release
+channel each time you open NightScanners, verifies the signature and source,
+and uses the previous verified release when the network is unavailable or an
+update fails during startup. Updates do not interrupt an active camera session.
+No elevated permissions or background service are required. Update settings:
+Windows: double-click UPDATE-SETTINGS.cmd. Linux: bash update-settings.sh.
+The update check contacts the website without sending camera/station data;
+turn it off in settings for completely offline use. Existing 0.1.0 users must
+install this new launcher package once, then start it normally. Station data in
+your user data directory is unchanged. Future single-file client releases use
+this channel. Changes to dependencies or the launcher may require a new package.
+Desktop camera and Windows physical installation tests remain pending.

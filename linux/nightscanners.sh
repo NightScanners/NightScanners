@@ -2,4 +2,4 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 if [[ ! -x .venv/bin/python ]]; then echo 'Run bash install-linux.sh first.'; exit 1; fi
-exec .venv/bin/python nightscanners.py
+exec .venv/bin/python launcher.py
