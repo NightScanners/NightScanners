@@ -71,7 +71,10 @@ def _report_clip(c,backoff,key):
     if not active_consent(c,"clip"):return "disabled"
     if not EVENTS.exists():return "waiting for event"
     digest=hashlib.sha256(c["token"].encode()).hexdigest()
-    for p in sorted(EVENTS.glob("*/media.json"))[:20]:
+    # Event directory names begin with the UTC capture time. Give three
+    # minutes of each four to fresh clips and one minute to clearing backlog.
+    newest_first = int(time.time() // 60) % 4 != 0
+    for p in sorted(EVENTS.glob("*/media.json"), reverse=newest_first):
         m=read_json(p,{}) or {}
         if m.get("token_hash")!=digest or m.get("media_epoch")!=c.get("media_epoch"):
             finish_marker(p,"local only; sharing settings changed");continue
@@ -80,6 +83,7 @@ def _report_clip(c,backoff,key):
                 finish_marker(p,"local only; upload expired");continue
         except OSError:continue
         if (p.parent/"report.json").exists():continue
+        if float(m.get("retry_after",0)) > time.time():continue
         event=m.get("event_id","")
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}",event) or event!=p.parent.name:
             finish_marker(p,"local only; invalid event metadata");continue
@@ -92,6 +96,10 @@ def _report_clip(c,backoff,key):
         reason=str(r.get("error","not accepted"))
         if reason in ("local_size_limit","invalid_clip","clip_size_limit","invalid_event","media_before_resume","HTTP 413"):
             finish_marker(p,"local only; "+reason);continue
+        if reason=="motion_report_required":
+            m["retry_after"]=time.time()+900
+            atomic_json(p,m)
+            continue
         previous=read_json(backoff,{}) or {}
         attempt=min(8,int(previous.get("attempt",0))+1) if previous.get("key")==key else 1
         delay=3600 if reason in ("station_storage_limit","network_storage_limit") else min(900,30*2**attempt)
