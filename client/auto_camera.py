@@ -46,10 +46,106 @@ def daylight_exposure(value, minimum, maximum, step, mean, p95, sat):
         return min(maximum,max(minimum,value+step,value*1.35))
     return max(minimum,min(maximum,value))
 
+def focus_point(frame):
+    """Measure the concentration of a compact light source away from the edges."""
+    h, w = frame.shape[:2]
+    crop = frame[h//10:h-h//10, w//10:w-w//10]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    smooth = cv2.GaussianBlur(gray.astype(np.float32), (5, 5), 1)
+    high = smooth - cv2.GaussianBlur(smooth, (15, 15), 3)
+    _, peak, _, (x, y) = cv2.minMaxLoc(high[8:-8, 8:-8])
+    x += 8
+    y += 8
+    patch = gray[y-5:y+6, x-5:x+6].astype(np.float32)
+    excess = np.maximum(patch - np.median(patch), 0)
+    if peak < 5 or np.count_nonzero(excess > peak*.3) < 3 or patch.max() >= 250:
+        return None
+    score = peak * float(excess[4:7, 4:7].sum()) / max(1., float(excess.sum()))
+    return (x/w, y/h, score)
+
+class NightFocus:
+    """Compare stable, repeated samples at nearby lens positions."""
+    def __init__(self):
+        self.steps = []
+        self.retry = 0
+        self.status = "waiting"
+        self.locked = None
+
+    def restore(self, a, write, now):
+        changed = False
+        if self.steps:
+            changed |= write("focus_absolute", self.origin, a)
+            changed |= write("focus_automatic_continuous", self.original_auto, a)
+        self.steps = []
+        self.retry = now + 180
+        self.status = "locked" if self.locked is not None else "waiting"
+        return changed
+
+    def tick(self, a, write, point, now, eligible):
+        lens = a.get("focus_absolute", {})
+        auto = a.get("focus_automatic_continuous", {})
+        if not eligible:
+            return self.restore(a, write, now) if self.steps else False
+        if not {"value","min","max"} <= lens.keys() or "value" not in auto:
+            return False
+        if not self.steps:
+            if now < self.retry or point is None:
+                return False
+            self.origin = lens["value"]
+            self.original_auto = auto["value"]
+            step = max(lens.get("step", 1), 5)
+            values = (self.origin, self.origin-step, self.origin+step,
+                      self.origin-2*step, self.origin+2*step)
+            self.steps = list(dict.fromkeys(clamp(v,lens) for v in values))
+            self.samples = []
+            self.results = {}
+            self.index = 0
+            self.misses = 0
+            self.previous = point
+            self.confirm = False
+            self.status = "measuring"
+            return write("focus_automatic_continuous", 0, a)
+        if auto["value"] or lens["value"] != self.steps[self.index]:
+            return self.restore(a,write,now)
+        if point is None or math.hypot(point[0]-self.previous[0],point[1]-self.previous[1]) > .045:
+            self.misses += 1
+            if self.misses < 2:
+                return False
+            if self.index == 0 or self.confirm:
+                return self.restore(a,write,now)
+            score = 0.
+        else:
+            self.previous = point
+            self.samples.append(point[2])
+            if len(self.samples) < 3:
+                return False
+            score = float(np.median(self.samples))
+        self.misses = 0
+        self.samples = []
+        val = self.steps[self.index]
+        if self.confirm:
+            if score < .8*self.results[val]:
+                return self.restore(a,write,now)
+            self.locked = val
+            self.steps = []
+            self.status = "locked"
+            self.retry = now + 1800
+            return False
+        self.results[val] = score
+        self.index += 1
+        if self.index == len(self.steps):
+            best = max(self.results,key=self.results.get)
+            if self.results[best] < self.results[self.origin]*1.12:
+                best = self.origin
+            self.steps.append(best)
+            self.confirm = True
+        return write("focus_absolute", self.steps[self.index], a)
+
 class AutoCamera:
     def __init__(self,c):
         self.c=c;self.device=c["device"];self.active=True;self.last=0.;self.mode=None
         self.q=queue.Queue(maxsize=1);self.state={"mode":"initializing"};self.last_change=0.;self.day_clipped=0;self.day_manual=False
+        self.focus=NightFocus()
         self.thread=threading.Thread(target=self._work,daemon=True);self.thread.start()
     def close(self):
         self.active=False
@@ -63,10 +159,11 @@ class AutoCamera:
         g=cv2.cvtColor(cv2.resize(frame,(160,120),interpolation=cv2.INTER_AREA),cv2.COLOR_BGR2GRAY)
         mean=float(g.mean());p95=float(np.percentile(g,95));sat=float((g>=250).mean())
         sun=solar_altitude(datetime.datetime.now(datetime.timezone.utc),self.c.get("latitude"),self.c.get("longitude")) if utc_synced() else None
-        try:self.q.put_nowait((mean,p95,sat,sun))
+        point = focus_point(frame) if self.c.get("night_focus") is None and profile(sun,mean,p95,self.mode) == "night" and now >= self.focus.retry and min(frame.shape[:2]) >= 64 else None
+        try:self.q.put_nowait((mean,p95,sat,sun,point))
         except queue.Full:pass
-    def set(self,name,val,available):
-        if not self.active or name not in available:return False
+    def set(self,name,val,available,restoring=False):
+        if (not self.active and not restoring) or name not in available:return False
         ctl=available[name]
         if ctl.get("menus"):
             if val not in ctl["menus"]:return False
@@ -77,7 +174,7 @@ class AutoCamera:
         return False
     def _work(self):
         while self.active:
-            try:mean,p95,sat,sun=self.q.get(timeout=1)
+            try:mean,p95,sat,sun,point=self.q.get(timeout=1)
             except queue.Empty:continue
             try:
                 a=controls(self.device)
@@ -89,6 +186,10 @@ class AutoCamera:
                 normal=next((k for k,v in modes.items() if "aperture priority" in v),None)
                 if normal is None:normal=next((k for k,v in modes.items() if "auto mode" in v or "automatic" in v),None)
                 manual=next((k for k,v in modes.items() if "manual" in v),None)
+                if desired != "night" and self.focus.steps:
+                    changed |= self.focus.restore(a,self.set,time.monotonic())
+                if desired != "night":
+                    self.focus.locked = None
                 if desired!="day":
                     self.day_clipped=0;self.day_manual=False
                 if desired=="day":
@@ -135,6 +236,8 @@ class AutoCamera:
                     if focus is not None and "focus_absolute" in a:
                         changed|=self.set("focus_automatic_continuous",0,a)
                         changed|=self.set("focus_absolute",int(focus),a)
+                if self.c.get("night_focus") is None and desired == "night":
+                    changed |= self.focus.tick(a,self.set,point,time.monotonic(),not changed)
                 self.mode=desired
                 # Read actual driver state: requests may be clamped by camera firmware.
                 if changed:
@@ -143,8 +246,13 @@ class AutoCamera:
                 self.state={"mode":desired,"daylight_manual_fallback":bool(self.day_manual),"mean":round(mean,2),"p95":round(p95,1),"saturated_fraction":round(sat,4),
                             "sun_elevation":round(sun,2) if sun is not None else None,
                             "controls":{k:v.get("value") for k,v in a.items() if k in ("gain","auto_exposure","exposure_time_absolute","focus_absolute","focus_automatic_continuous","exposure_dynamic_framerate")},
-                            "note":"driver readback; manual focus only when operator supplied"}
+                            "night_focus_state":self.focus.status if self.c.get("night_focus") is None else "manual"}
             except (OSError,ValueError,subprocess.SubprocessError):
                 self.state={"mode":"controls unavailable; preserving camera defaults"}
             finally:self.q.task_done()
-
+        if self.focus.steps:
+            try:
+                current = controls(self.device)
+                self.focus.restore(current, lambda k,v,a: self.set(k,v,a,restoring=True), time.monotonic())
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
