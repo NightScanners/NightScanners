@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">NightScanners</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#69E1D0</item>
+        <item name="android:windowBackground">#08101C</item>
+        <item name="android:statusBarColor">#08101C</item>
+        <item name="android:navigationBarColor">#08101C</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

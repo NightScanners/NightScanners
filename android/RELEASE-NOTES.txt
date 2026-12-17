@@ -1,0 +1,6 @@
+NightScanners station software
+SPDX-License-Identifier: MPL-2.0
+
+From the retained Android build workspace. Its compiled classes.dex matches the published APK. Use JDK 17, Gradle 8.13 and the Android SDK specified in app/build.gradle. Build with gradle :app:assembleRelease. Signing uses your own key.
+
+NightScanners-authored source files in this archive are offered under MPL-2.0. External dependencies and system components retain their respective licenses. Original source bytes are preserved.
