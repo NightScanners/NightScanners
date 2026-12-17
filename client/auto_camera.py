@@ -1,5 +1,6 @@
 """Conservative, camera-supported automatic exposure. No guessed V4L2 controls."""
 import datetime,math,queue,re,subprocess,threading,time
+from star_extract import single_sources
 import cv2
 import numpy as np
 
@@ -141,11 +142,59 @@ class NightFocus:
             self.confirm = True
         return write("focus_absolute", self.steps[self.index], a)
 
+class NightExposure:
+    """Compare repeated compact detail at supported shutter settings with fixed gain."""
+    def __init__(self):
+        self.settings=[]
+        self.hold_until=0.
+        self.best=None
+
+    def choose(self, control, points, now):
+        current=control["value"]
+        if now<self.hold_until:return self.best
+        if not self.settings:
+            self.settings=list(dict.fromkeys(clamp(v,control) for v in
+                (current,current*.65,current*.35,current*1.5,current*2)))
+            self.origin=current
+            self.index=0
+            self.scores={}
+            self.previous=None
+            self.attempts=0
+        target=self.settings[self.index]
+        if current!=target:
+            self.previous=None
+            self.attempts+=1
+            if self.attempts>=3:
+                self.settings=[]
+                self.best=current
+                self.hold_until=now+600
+                return current
+            return target
+        self.attempts=0
+        xy=np.array([p[:2] for p in points],dtype=float).reshape(-1,2)
+        if self.previous is None:
+            self.previous=xy
+            return target
+        # Isolated flashes do not improve the exposure score.
+        distances=np.linalg.norm(xy[:,None,:]-self.previous[None,:,:],axis=2)
+        matches=set()
+        for row in distances:
+            if len(row) and row.min()<=3:matches.add(int(row.argmin()))
+        self.scores[target]=len(matches)
+        self.previous=None
+        self.index+=1
+        if self.index<len(self.settings):return self.settings[self.index]
+        best=max(self.scores,key=self.scores.get)
+        self.best=best if self.scores[best]>=self.scores[self.origin]+2 else self.origin
+        self.settings=[]
+        self.hold_until=now+600
+        return self.best
+
 class AutoCamera:
     def __init__(self,c):
         self.c=c;self.device=c["device"];self.active=True;self.last=0.;self.mode=None
         self.q=queue.Queue(maxsize=1);self.state={"mode":"initializing"};self.last_change=0.;self.day_clipped=0;self.day_manual=False
-        self.focus=NightFocus()
+        self.focus=NightFocus();self.exposure=NightExposure()
         self.thread=threading.Thread(target=self._work,daemon=True);self.thread.start()
     def close(self):
         self.active=False
@@ -160,7 +209,8 @@ class AutoCamera:
         mean=float(g.mean());p95=float(np.percentile(g,95));sat=float((g>=250).mean())
         sun=solar_altitude(datetime.datetime.now(datetime.timezone.utc),self.c.get("latitude"),self.c.get("longitude")) if utc_synced() else None
         point = focus_point(frame) if self.c.get("night_focus") is None and profile(sun,mean,p95,self.mode) == "night" and now >= self.focus.retry and min(frame.shape[:2]) >= 64 else None
-        try:self.q.put_nowait((mean,p95,sat,sun,point))
+        points=single_sources(cv2.cvtColor(cv2.resize(frame,(480,360)),cv2.COLOR_BGR2GRAY)) if profile(sun,mean,p95,self.mode)=="night" else []
+        try:self.q.put_nowait((mean,p95,sat,sun,point,points))
         except queue.Full:pass
     def set(self,name,val,available,restoring=False):
         if (not self.active and not restoring) or name not in available:return False
@@ -174,7 +224,7 @@ class AutoCamera:
         return False
     def _work(self):
         while self.active:
-            try:mean,p95,sat,sun,point=self.q.get(timeout=1)
+            try:mean,p95,sat,sun,point,points=self.q.get(timeout=1)
             except queue.Empty:continue
             try:
                 a=controls(self.device)
@@ -190,6 +240,7 @@ class AutoCamera:
                     changed |= self.focus.restore(a,self.set,time.monotonic())
                 if desired != "night":
                     self.focus.locked = None
+                if desired!="night" or sat>.06 or mean>110 or p95>245:self.exposure=NightExposure()
                 if desired!="day":
                     self.day_clipped=0;self.day_manual=False
                 if desired=="day":
@@ -224,7 +275,11 @@ class AutoCamera:
                     e=a.get("exposure_time_absolute");g=a.get("gain")
                     if e and "min" in e and "max" in e:
                         ev=e.get("value",e["min"])
-                        if sat>.06 or mean>110 or p95>245:ev=max(e["min"],ev*.65)
+                        probe=(desired=="night" and not self.focus.steps and not (sat>.06 or mean>110 or p95>245)
+                               and (self.exposure.settings or self.exposure.best is not None or
+                                    (ev==e["max"] and (not g or g.get("value")==g.get("max")))))
+                        if probe:ev=self.exposure.choose(e,points,time.monotonic())
+                        elif sat>.06 or mean>110 or p95>245:ev=max(e["min"],ev*.65)
                         elif mean<26 and p95<110:ev=min(e["max"],max(ev+e.get("step",1),ev*1.6))
                         changed|=self.set("exposure_time_absolute",ev,a)
                     if g and "min" in g and "max" in g:
@@ -237,7 +292,7 @@ class AutoCamera:
                         changed|=self.set("focus_automatic_continuous",0,a)
                         changed|=self.set("focus_absolute",int(focus),a)
                 if self.c.get("night_focus") is None and desired == "night":
-                    changed |= self.focus.tick(a,self.set,point,time.monotonic(),not changed)
+                    changed |= self.focus.tick(a,self.set,point,time.monotonic(),not changed and not self.exposure.settings)
                 self.mode=desired
                 # Read actual driver state: requests may be clamped by camera firmware.
                 if changed:

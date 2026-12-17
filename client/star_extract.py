@@ -85,3 +85,20 @@ def extract_stars(frames,diagnostics=False):
     stats={"frames":len(gray),"mean":round(float(stacked.mean()),3),"noise":round(noise,3),"persistent_peaks":int(len(order)),"compact_candidates":len(stars)}
     return (stars,stats) if diagnostics else stars
 
+
+def single_sources(gray):
+    """Measure positive compact features in one frame, in solver pixel coordinates."""
+    smooth = cv2.GaussianBlur(gray, (3, 3), 0)
+    residual = cv2.subtract(smooth, cv2.medianBlur(smooth, 9))
+    threshold = max(3, int(np.percentile(residual, 98.5)))
+    count, labels, bounds, centers = cv2.connectedComponentsWithStats((residual >= threshold).astype(np.uint8))
+    flux = np.bincount(labels.ravel(), weights=residual.ravel(), minlength=count)
+    height,width = gray.shape
+    points = []
+    for i in np.argsort(flux[1:])[::-1][:600]+1:
+        x,y,w,h,area = bounds[i]
+        if 3 <= area <= 80 and max(w,h)<=2.5*min(w,h) and x>1 and y>1 and x+w<width-1 and y+h<height-1:
+            cx,cy = centers[i]
+            points.append([float(cx+1),float(cy+1),float(flux[i])])
+            if len(points)==120:break
+    return points

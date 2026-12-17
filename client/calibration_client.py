@@ -3,12 +3,13 @@ from datetime import datetime, timezone
 import cv2
 import numpy as np
 from common import config,send,ROOT,atomic_json
-from star_extract import extract_stars,gray_frame,coarse_scene,scene_changed,STACK_COUNT,STACK_INTERVAL,unsuitable_star_frame
+from star_extract import single_sources,extract_stars,gray_frame,coarse_scene,scene_changed,STACK_COUNT,STACK_INTERVAL,unsuitable_star_frame
 class Calibration:
     def __init__(self):
         self.key=secrets.token_hex(16);self.frames=[];self.last_frame=0.;self.next_attempt=0.
         self.pending=queue.Queue(maxsize=1);self.solution=None;self.active=True
         self.status={"state":"waiting for stars"};self.dim=None;self.scene=None;self.reference=None;self.solve_reference=None;self.last_scene_check=0.;self.first_capture=None
+        self.try_single=True
         self.worker=threading.Thread(target=self._work,daemon=True);self.worker.start()
     def close(self):
         self.active=False;self.solution=None
@@ -43,6 +44,16 @@ class Calibration:
             self.invalidate("camera or brightness changed during star stack");return
         self.last_frame=t
         now=datetime.now(timezone.utc)
+        if self.try_single and not self.frames:
+            self.try_single=False
+            stars=single_sources(gray)
+            if len(stars)>=12 and self.pending.empty():
+                self.next_attempt=t+480
+                self.solve_reference=small
+                body=dict(width=width,height=height,camera_key=self.key,captured_at=now.isoformat(),stars=stars)
+                self.pending.put_nowait((self.key,c["token"],body,[],small))
+                self.status={"state":"matching a single sky frame"}
+                return
         if not self.frames:
             self.scene=small;self.first_capture=now
         self.frames.append(gray)
@@ -58,6 +69,7 @@ class Calibration:
             self.next_attempt=t+60;return
         self.next_attempt=t+480
         self.solve_reference=reference
+        self.try_single=True
         self.pending.put_nowait((self.key,c["token"],{"width":width,"height":height,"camera_key":self.key,"captured_at":captured.isoformat()},frames,reference))
         self.status={"state":"analyzing stacked sky frames","frames":STACK_COUNT}
     def _work(self):
@@ -65,7 +77,10 @@ class Calibration:
             try:key,token,body,frames,reference=self.pending.get(timeout=2)
             except queue.Empty:continue
             try:
-                stars,diagnostics=extract_stars(frames,diagnostics=True)
+                if frames:
+                    stars,diagnostics=extract_stars(frames,diagnostics=True)
+                else:
+                    stars=body["stars"];diagnostics={"frames":1,"compact_candidates":len(stars)}
             except Exception:
                 if self.active and key==self.key:
                     self.status={"state":"star extraction failed"};self.next_attempt=time.monotonic()+90;self.solve_reference=None
