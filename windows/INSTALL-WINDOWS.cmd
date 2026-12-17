@@ -11,7 +11,7 @@ if not exist ".venv\Scripts\python.exe" py -3 -m venv .venv
 if errorlevel 1 goto fail
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
 if errorlevel 1 goto fail
-".venv\Scripts\python.exe" -c "import cv2,numpy,tkinter; print('NIGHTSCANNERS_DESKTOP_DEPENDENCIES_PASS')"
+".venv\Scripts\python.exe" -c "import cv2,numpy,tkinter,cryptography; print('NIGHTSCANNERS_DESKTOP_DEPENDENCIES_PASS')"
 if errorlevel 1 goto fail
 call NIGHTSCANNERS.cmd
 exit /b %errorlevel%
