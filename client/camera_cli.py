@@ -9,10 +9,13 @@ def main():
         print("Adaptive exposure:", "enabled" if c.get("auto_camera") else "manual")
         print("Operator-confirmed night focus:",c.get("night_focus"))
         print("Camera diagnostics:",s.get("camera_profile","not yet reported"))
-        print("Commands: nightscanners-camera auto | manual | focus NUMBER | focus clear")
+        print("High-speed capture:", "automatic" if c.get("fast_capture",True) else "configured FPS")
+        print("Commands: nightscanners-camera auto | manual | fast | normal | focus NUMBER | focus clear")
         return
     if args==["auto"]:c["auto_camera"]=True
     elif args==["manual"]:c["auto_camera"]=False
+    elif args==["fast"]:c["fast_capture"]=True
+    elif args==["normal"]:c["fast_capture"]=False
     elif len(args)==2 and args[0]=="focus":
         if args[1]=="clear":c["night_focus"]=None
         else:

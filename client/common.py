@@ -4,8 +4,8 @@ ROOT=Path("/var/lib/nightscanners")
 CONFIG=ROOT/"config.json"
 STATUS=ROOT/"status.json"
 EVENTS=ROOT/"events"
-VERSION="0.6.3-alpha"
-DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"preview_share":False,"clip_share":False,"media_epoch":"","media_started":0,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"auto_camera":True,"night_focus":None,"calibrated":False,"token":"","quota_mb":1024}
+VERSION="0.6.4-alpha"
+DEFAULT={"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"fast_capture":True,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"preview_share":False,"clip_share":False,"media_epoch":"","media_started":0,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"auto_camera":True,"night_focus":None,"calibrated":False,"token":"","quota_mb":1024}
 def read_json(path,default=None):
     try:return json.loads(path.read_text())
     except (OSError,ValueError):return default
@@ -35,10 +35,11 @@ def set_media_flags(d,preview,clips,renew=False):
     return d
 def validate(d):
     if not re.fullmatch(r"/dev/video[0-9]{1,3}",d["device"]):raise ValueError("Use the correct /dev/videoN device.")
-    for k,lo,hi in [("fps",3,10),("sensitivity",12,60),("azimuth",0,359.999),("elevation",20,90),("hfov",25,120),("roll",-180,180),("quota_mb",128,4096)]:
+    for k,lo,hi in [("fps",3,15),("sensitivity",12,60),("azimuth",0,359.999),("elevation",20,90),("hfov",25,120),("roll",-180,180),("quota_mb",128,4096)]:
         x=float(d[k])
         if not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid "+k)
         d[k]=int(x) if k in ("fps","sensitivity","quota_mb") else x
+    if type(d.get("fast_capture")) is not bool:raise ValueError("Invalid fast capture preference.")
     if not d.get("enabled") or not d.get("share"):set_media_flags(d,False,False)
     if d.get("preview_share") or d.get("clip_share"):
         if not re.fullmatch(r"[a-f0-9]{32}",str(d.get("media_epoch",""))):raise ValueError("Run nightscanners-media to confirm upload consent.")

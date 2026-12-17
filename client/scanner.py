@@ -49,17 +49,97 @@ def motion(gray,bg,threshold,night=False):
         if 3<=area<=500 and w<=70 and h<=70 and x>1 and y>1 and x+w<gray.shape[1]-1 and y+h<gray.shape[0]-1:
             candidates.append((area,tuple(map(float,centers[i]))))
     return max(candidates,key=lambda t:t[0])[1] if candidates else None
-def save_event(frames,c,first,center,duration,aspect,calibration,samples=None,transient=None):
-    if not frames:return
+def capture_target(c):
+    return min(15,max(int(c["fps"]),12 if c.get("fast_capture",True) else 3))
+
+def recording_timing(times,requested):
+    if not times or len(times)<2:return float(requested),[],0.
+    offsets=[float(t-times[0]) for t in times]
+    if any(not math.isfinite(v) for v in offsets) or any(b<=a for a,b in zip(offsets,offsets[1:])):
+        raise ValueError("invalid recording timestamps")
+    gaps=[b-a for a,b in zip(offsets,offsets[1:])]
+    fps=max(.5,min(30.,(len(times)-1)/offsets[-1]))
+    return fps,[round(v,4) for v in offsets],max(gaps)
+
+def normal_preframes(ring,now):
+    # Keep a two-second history sampled at about 8 FPS for ordinary video.
+    # Short-event captures retain every frame instead.
+    out=[];deadline=0.
+    for t,f in ring:
+        if now-t>2.0:continue
+        if not out or t>=deadline:
+            out.append((t,f));deadline=t+.105
+    return out[-18:]
+
+class ClipRecorder:
+    """One active encode and at most one queued clip. No unbounded memory growth."""
+    def __init__(self):
+        self.q=queue.Queue(maxsize=1);self.done=threading.Event()
+        self.lock=threading.Lock();self.saved=0;self.dropped=0;self.failed=0
+        self.worker=threading.Thread(target=self._run,daemon=True)
+        self.worker.start()
+    def submit(self,records,c,first,center,duration,aspect,calibration,samples=None,transient=None):
+        # Camera frames are immutable after resize. Share references, do not clone raw buffers.
+        if not records or len(records)>100 or self.done.is_set():return False
+        try:
+            self.q.put_nowait((list(records),dict(c),first,center,duration,aspect,
+                               dict(calibration) if calibration else None,list(samples or []),
+                               dict(transient) if transient else None))
+            return True
+        except queue.Full:
+            with self.lock:self.dropped+=1
+            return False
+    def _run(self):
+        while not self.done.is_set() or not self.q.empty():
+            try:job=self.q.get(timeout=.2)
+            except queue.Empty:continue
+            try:
+                records,c,first,center,duration,aspect,calibration,samples,transient=job
+                times,frames=zip(*records)
+                if save_event(frames,c,first,center,duration,aspect,calibration,samples,transient,frame_times=times):
+                    with self.lock:self.saved+=1
+                else:
+                    with self.lock:self.failed+=1
+            except Exception:
+                # A disk or encoder failure is visible in telemetry, but does not stop capture.
+                with self.lock:self.failed+=1
+            finally:
+                self.q.task_done()
+                job=records=frames=times=None
+    def snapshot(self):
+        with self.lock:return {"recordings_saved":self.saved,"recordings_dropped":self.dropped,
+                               "recording_failures":self.failed,"recording_queue_depth":self.q.qsize()}
+    def close(self):
+        self.done.set();self.worker.join(timeout=8)
+
+class ClockMonitor:
+    def __init__(self):
+        self.good=False;self.done=threading.Event()
+        self.worker=threading.Thread(target=self._run,daemon=True);self.worker.start()
+    def _run(self):
+        while not self.done.is_set():
+            self.good=clock_ok()
+            self.done.wait(20)
+    def synced(self):return self.good and not self.done.is_set()
+    def close(self):self.done.set();self.worker.join(timeout=4)
+
+def save_event(frames,c,first,center,duration,aspect,calibration,samples=None,transient=None,frame_times=None):
+    if not frames:return False
     prune(c["quota_mb"])
-    if shutil.disk_usage(ROOT).free<512*1024**2:return
+    if shutil.disk_usage(ROOT).free<512*1024**2:return False
+    if frame_times is not None and len(frame_times)!=len(frames):raise ValueError("timestamp count mismatch")
+    playback,offsets,max_gap=recording_timing(frame_times,c["fps"])
+    timing_meta={"recording_frame_count":len(frames),"recording_playback_fps":round(playback,3),
+                 "recording_frame_offsets_seconds":offsets,"recording_max_gap_seconds":round(max_gap,4),
+                 "recording_timing":"Host frame receipt; AVI uses average playback FPS, offsets preserve observed gaps."}
+
     ident=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")+"_"+secrets.token_hex(6)
     tmp=EVENTS/("."+ident);tmp.mkdir()
     dst=EVENTS/ident
     try:
         # AVI/MJPEG is widely playable and light enough for a Pi 3B+.
         h,w=frames[0].shape[:2]
-        writer=cv2.VideoWriter(str(tmp/"clip.avi"),cv2.VideoWriter_fourcc(*"MJPG"),float(c["fps"]),(w,h))
+        writer=cv2.VideoWriter(str(tmp/"clip.avi"),cv2.VideoWriter_fourcc(*"MJPG"),float(playback),(w,h))
         if not writer.isOpened():raise RuntimeError("video encoder unavailable")
         try:
             for frame in frames:writer.write(frame)
@@ -81,12 +161,13 @@ def save_event(frames,c,first,center,duration,aspect,calibration,samples=None,tr
             report=(hint=="brief_streak_candidate" and c["share"] and c["token"]
                     and current.get("enabled") and current.get("share") and current.get("token")==c["token"])
             metadata={"event_id":ident,"observed_at":first,"duration_seconds":0,
-                "recording_span_seconds":round(len(frames)/float(c["fps"]),2),
+                "recording_span_seconds":round(offsets[-1],3) if offsets else None,
                 "classification":hint.replace("_"," "),"transient":transient,
                 "azimuth_estimate":None,"elevation_estimate":None,"calibration":"not measured",
                 "timing":"host frame receipt; event duration unknown",
                 "motion_metrics":metrics,"image_track":[],"video_uploaded":False,
                 "metadata_delivery":"queued; short streak metadata only" if report else "local only; brief event"}
+            metadata.update(timing_meta)
             atomic_json(tmp/"event.json",metadata)
             if report:
                 import hashlib
@@ -95,7 +176,7 @@ def save_event(frames,c,first,center,duration,aspect,calibration,samples=None,tr
             # No media upload marker, even if private clip sharing is on.
             tmp.rename(dst)
             prune(c["quota_mb"])
-            return
+            return True
         a,e=angles(center[0],center[1],320,240,c,aspect)
         metadata={"event_id":ident,"observed_at":first,"duration_seconds":round(duration,2),"classification":"motion candidate","azimuth_estimate":round(a,3),"elevation_estimate":round(e,3),"calibration":"operator-confirmed approximation" if c["calibrated"] else "unverified","timing":"host UTC, not sensor timestamp","video_uploaded":False,"metadata_delivery":"queued" if c["share"] else "local only"}
         if c.get("auto_calibrate"):
@@ -110,6 +191,7 @@ def save_event(frames,c,first,center,duration,aspect,calibration,samples=None,tr
         metadata["motion_metrics"]=summarize(samples or [])
         metadata["motion_metrics"].update(screen_recording(frames,metadata["motion_metrics"]))
         metadata["image_track"]=(samples or [])[:40]
+        metadata.update(timing_meta)
         atomic_json(tmp/"event.json",metadata)
         tmp.rename(dst)
         metrics=metadata["motion_metrics"]
@@ -119,7 +201,8 @@ def save_event(frames,c,first,center,duration,aspect,calibration,samples=None,tr
         if c["share"] and c["token"] and not vetted:
             metadata["metadata_delivery"]="local only; insufficient compact track"
             atomic_json(dst/"event.json",metadata)
-        if c["share"] and c["token"] and vetted:
+        current=config()
+        if c["share"] and c["token"] and vetted and current.get("share") and current.get("enabled") and current.get("token")==c["token"] and all(current.get(k)==c.get(k) for k in ("latitude","longitude","device")):
             body={"event_id":ident,"observed_at":first,"duration_seconds":min(duration,600),"image_metrics":metadata["motion_metrics"]}
             obs=dict(body)
             if c.get("auto_calibrate") and calibration:
@@ -143,18 +226,21 @@ def save_event(frames,c,first,center,duration,aspect,calibration,samples=None,tr
                     atomic_json(dst/"media.json",{"token_hash":hashlib.sha256(c["token"].encode()).hexdigest(),"media_epoch":c["media_epoch"],"event_id":ident})
 
         prune(c["quota_mb"])
+        return True
     except Exception:
         shutil.rmtree(tmp,ignore_errors=True)
         raise
-def run_camera(c):
+def run_camera(c,recorder,clock):
     cap=cv2.VideoCapture(c["device"],cv2.CAP_V4L2)
     if not cap.isOpened():cap.release();raise RuntimeError("camera not available")
     cap.set(cv2.CAP_PROP_FOURCC,cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH,c["width"]);cap.set(cv2.CAP_PROP_FRAME_HEIGHT,c["height"])
-    cap.set(cv2.CAP_PROP_FPS,c["fps"]);cap.set(cv2.CAP_PROP_BUFFERSIZE,1)
+    target=capture_target(c)
+    cap.set(cv2.CAP_PROP_FPS,target);cap.set(cv2.CAP_PROP_BUFFERSIZE,1)
     auto=AutoCamera(c)
     calibration=Calibration()
-    bg=None;ring=collections.deque(maxlen=c["fps"]*2);event=None
+    bg=None;ring=collections.deque(maxlen=32);event=None
+    receipt_window=collections.deque(maxlen=90);last_receipt=None;late_frames=0;frame_count=0
     start=time.monotonic();last_status=0;last_check=0;last_event=-100;hit=0;fail=0;count=0;last_digest=None;unchanged_since=start;previous_center=None
     previous_gray=None;short=None;last_short=-100.;short_count=0
     try:
@@ -171,8 +257,10 @@ def run_camera(c):
             fail=0
             # Timestamp the receipt after the camera read, not before it.
             received=time.monotonic();received_utc=utc()
-            auto.sample(frame,clock_ok)
-            calibration.sample(frame,c,clock_ok,auto.state)
+            if last_receipt is not None and received-last_receipt>2.5/target:late_frames+=1
+            last_receipt=received;receipt_window.append(received);frame_count+=1
+            auto.sample(frame,clock.synced)
+            calibration.sample(frame,c,clock.synced,auto.state)
             aspect=frame.shape[1]/frame.shape[0]
             frame=cv2.resize(frame,(640,480),interpolation=cv2.INTER_AREA)
             gray=cv2.cvtColor(cv2.resize(frame,(320,240)),cv2.COLOR_BGR2GRAY)
@@ -184,28 +272,29 @@ def run_camera(c):
             # Independent short-event lane with one active capture and a
             # conservative cooldown. No new trigger during exposure adjustments.
             stable=received-start>10 and received-auto.last_change>=3
+            while ring and received-ring[0][0]>2.:ring.popleft()
             if short is not None:
                 if not stable:
                     short=None
                 else:
-                    short["frames"].append(frame.copy())
+                    short["frames"].append((received,frame))
                     age=received-short["start"]
                     if short["info"]["hint"]=="flash_onset":
                         if age<=1.2 and flash_returned(gray,short["reference"]):
                             short["info"]["hint"]="brief_brightness_flash"
                         elif age>1.2:
                             short=None
-                    if short is not None and (age>=1.2 or len(short["frames"])>=c["fps"]*4):
+                    if short is not None and (age>=1.2 or len(short["frames"])>=54):
                         if short["info"]["hint"]!="flash_onset":
-                            save_event(short["frames"],c,short["utc"],(160,120),0,short["aspect"],None,transient=short["info"])
-                            short_count+=1
+                            if recorder.submit(short["frames"],c,short["utc"],(160,120),0,short["aspect"],None,transient=short["info"]):
+                                short_count+=1
                         short=None
             elif stable and received-last_short>=15:
                 candidate=short_probe(gray,previous_gray,bg,c["sensitivity"])
                 if candidate:
                     before=list(ring)
                     candidate["trigger_index"]=len(before)
-                    short={"frames":before+[frame.copy()],"start":received,"utc":received_utc,
+                    short={"frames":before+[(received,frame)],"start":received,"utc":received_utc,
                            "aspect":aspect,"info":candidate,"reference":previous_gray.copy() if candidate["hint"]=="flash_onset" else None}
                     last_short=received
             previous_gray=gray.copy()
@@ -217,19 +306,24 @@ def run_camera(c):
             elif previous_center is None or math.hypot(center[0]-previous_center[0],center[1]-previous_center[1])>45:hit=1
             else:hit+=1
             previous_center=center
-            if event and center and len(event["samples"])<40 and (not event["samples"] or tick-event["start"]-event["samples"][-1][0]>=.18):
+            if event and center and len(event["samples"])<40 and (not event["samples"] or received-event["start"]-event["samples"][-1][0]>=.18):
                 last_point=event["samples"][-1]
-                dt=tick-event["start"]-last_point[0]
+                dt=received-event["start"]-last_point[0]
                 if dt<=2 and ((center[0]-last_point[1])**2+(center[1]-last_point[2])**2)**.5<=max(6,65*dt):
-                    event["samples"].append([round(tick-event["start"],3),round(center[0],2),round(center[1],2)])
+                    event["samples"].append([round(received-event["start"],3),round(center[0],2),round(center[1],2)])
             if event:
-                event["frames"].append(frame.copy())
-                if tick-event["start"]>=8 or len(event["frames"])>=c["fps"]*11:
-                    save_event(event["frames"],c,event["utc"],event["center"],tick-event["start"],event["aspect"],event["solution"] if event["key"]==calibration.key else None,event["samples"])
-                    count+=1;event=None;last_event=tick
-            elif tick-start>10 and tick-last_event>12 and hit>=(3 if night else 2):
-                event={"frames":list(ring)+[frame.copy()],"start":tick,"utc":utc(),"center":center,"aspect":aspect,"solution":calibration.event_solution(utc()),"key":calibration.key,"samples":[[0.,round(center[0],2),round(center[1],2)]]}
-            ring.append(frame.copy())
+                # Analyse every frame; sample ordinary video at ~8 FPS.
+                # Keep the entire short-event lane at the measured camera rate.
+                if received>=event["next_record"] and len(event["frames"])<100:
+                    event["frames"].append((received,frame))
+                    event["next_record"]=max(event["next_record"]+.125,received)
+                if received-event["start"]>=8 or len(event["frames"])>=100:
+                    if recorder.submit(event["frames"],c,event["utc"],event["center"],received-event["start"],event["aspect"],event["solution"] if event["key"]==calibration.key else None,event["samples"]):
+                        count+=1
+                    event=None;last_event=received
+            elif received-start>10 and received-last_event>12 and hit>=(3 if night else 2):
+                event={"frames":normal_preframes(ring,received)+[(received,frame)],"next_record":received+.125,"start":received,"utc":received_utc,"center":center,"aspect":aspect,"solution":calibration.event_solution(received_utc),"key":calibration.key,"samples":[[0.,round(center[0],2),round(center[1],2)]]}
+            ring.append((received,frame))
             if tick-last_status>2:
                 ok,buf=cv2.imencode(".jpg",frame,[cv2.IMWRITE_JPEG_QUALITY,75])
                 if ok:
@@ -239,16 +333,27 @@ def run_camera(c):
                 if digest!=last_digest:unchanged_since=tick;last_digest=digest
                 profile=dict(auto.state)
                 profile.update(mean=round(float(gray.mean()),2),contrast=round(float(gray.std()),2),unchanged_seconds=min(86400,round(tick-unchanged_since,1)))
+                gaps=np.diff(list(receipt_window))
+                measured=(len(receipt_window)-1)/(receipt_window[-1]-receipt_window[0]) if len(receipt_window)>=2 and receipt_window[-1]>receipt_window[0] else 0.
+                profile.update(target_fps=target,measured_fps=round(min(120.,measured),2),
+                               frame_gap_p95_ms=round(float(np.percentile(gaps,95))*1000,1) if len(gaps) else 0.,
+                               late_frame_intervals=late_frames,frames_processed=frame_count,**recorder.snapshot())
                 status("scanning",camera=c["device"],events_this_session=count,short_events_this_session=short_count,recording=bool(event or short),calibration=calibration.snapshot(),camera_profile=profile,actual_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),actual_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
                 last_status=tick
-            stop.wait(max(0,1/c["fps"]-(time.monotonic()-tick)))
+            stop.wait(max(0,1/target-(time.monotonic()-tick)))
     finally:calibration.close();auto.close();cap.release()
-while not stop.is_set():
+def main():
+    recorder=ClipRecorder();clock=ClockMonitor()
     try:
-        c=validate(config())
-        if not c["enabled"]:
-            (ROOT/"preview.jpg").unlink(missing_ok=True);status("waiting for setup");stop.wait(3);continue
-        run_camera(c)
-    except Exception as e:
-        (ROOT/"preview.jpg").unlink(missing_ok=True);status("camera/setup error",detail=str(e)[:160]);stop.wait(5)
+        while not stop.is_set():
+            try:
+                c=validate(config())
+                if not c["enabled"]:
+                    (ROOT/"preview.jpg").unlink(missing_ok=True);status("waiting for setup");stop.wait(3);continue
+                run_camera(c,recorder,clock)
+            except Exception as e:
+                (ROOT/"preview.jpg").unlink(missing_ok=True);status("camera/setup error",detail=str(e)[:160]);stop.wait(5)
+    finally:clock.close();recorder.close()
+
+if __name__=="__main__":main()
 
