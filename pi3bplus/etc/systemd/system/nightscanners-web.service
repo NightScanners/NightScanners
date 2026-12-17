@@ -1,0 +1,25 @@
+[Unit]
+Description=NightScanners local station setup
+After=network.target systemd-sysusers.service
+
+[Service]
+User=nightscanners
+Group=nightscanners
+SupplementaryGroups=video
+WorkingDirectory=/opt/nightscanners
+StateDirectory=nightscanners
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+Restart=on-failure
+RestartSec=4
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/nightscanners/web.py
+MemoryMax=100M
+
+[Install]
+WantedBy=multi-user.target
+

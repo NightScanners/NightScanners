@@ -1,0 +1,9 @@
+[Unit]
+Description=Retry NightScanners initial camera dependency installation
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=10min
+Unit=nightscanners-bootstrap.service
+[Install]
+WantedBy=timers.target
+

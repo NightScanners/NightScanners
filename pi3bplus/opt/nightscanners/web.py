@@ -1,0 +1,67 @@
+#!/usr/bin/python3
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from urllib.parse import parse_qs,urlsplit
+from html import escape
+from pathlib import Path
+import secrets,sys,time
+from common import *
+CSRF=secrets.token_urlsafe(32)
+def esc(x):return escape(str(x),quote=True)
+def page(msg=""):
+    c=config();s=read_json(STATUS,{}) or {}
+    ready=(ROOT/"deps.ready").exists()
+    if not ready:s={"state":"installing camera dependencies on first boot; internet required"}
+    elif not s:s={"state":"starting scanner"}
+    elif STATUS.exists() and time.time()-STATUS.stat().st_mtime>15:s={"state":"scanner is not reporting; check systemctl status nightscanners-scanner"}
+    def check(k):return " checked" if c[k] else ""
+    def inp(k,typ="number",step="any"):return '<input type="'+typ+'" step="'+step+'" name="'+k+'" value="'+esc(c[k])+'">'
+    recs=[]
+    if EVENTS.exists():
+        for p in sorted(EVENTS.iterdir(),reverse=True)[:20]:
+            if p.is_dir() and re.fullmatch(r"\d{8}T\d{6}_[a-f0-9]{12}",p.name):
+                recs.append('<li><a href="/event/'+p.name+'/clip.avi">'+esc(p.name)+'</a> · <a href="/event/'+p.name+'/event.json">metadata</a></li>')
+    preview='<img src="/preview.jpg?'+str(int(time.time()))+'" alt="Last camera frame; verify only sky is visible">' if (ROOT/"preview.jpg").exists() else '<p>No camera preview yet. Enable scanning after pointing the camera at clear sky.</p>'
+    return '''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NightScanners station</title><style>body{max-width:850px;margin:30px auto;padding:0 18px;background:#080e1b;color:#eaf4fa;font:16px/1.55 system-ui}h1,h2{color:#70e6d6}a{color:#70e6d6}section{padding:20px;margin:18px 0;border:1px solid #345065;border-radius:12px;background:#101b2b}label{display:block;margin:12px 0}input:not([type=checkbox]){display:block;padding:9px;margin-top:4px;width:95%;background:#091322;color:white;border:1px solid #456075;border-radius:5px}button{padding:13px;background:#70e6d6;border:0;border-radius:7px;color:#062b28;font-weight:bold;cursor:pointer}img{width:100%;max-width:640px;border-radius:6px}pre{white-space:pre-wrap;overflow-wrap:anywhere}small,p{color:#b1c6d5}</style><h1>NightScanners · Station setup</h1><p>One sky. Millions of eyes. · Prototype '''+VERSION+''' · Raspberry Pi 3B+</p><p>'''+esc(msg)+'''</p><section><h2>Station status</h2><pre>'''+esc(json.dumps(s,indent=2))+'''</pre><a href="/">Refresh status</a><h2>Camera preview</h2>'''+preview+'''</section><section><h2>Configure your camera</h2><p>Point the webcam at clear sky, approximately 60° above the horizon. Avoid windows, neighboring property and lights. Mount the camera securely. Do not use an unprotected camera outdoors.</p><form action="/save" method="post"><input type="hidden" name="csrf" value="'''+CSRF+'''"><label>Camera device (see ls /dev/video*)'''+inp("device","text")+'''</label><label>Scan frames per second (3–10)'''+inp("fps")+'''</label><label>Motion threshold (12–60; lower is more sensitive)'''+inp("sensitivity")+'''</label><label>True compass bearing (0–359.999°)'''+inp("azimuth")+'''</label><label>Camera elevation above horizon (20–90°)'''+inp("elevation")+'''</label><label>Horizontal field of view (25–120°, rectilinear lens only)'''+inp("hfov")+'''</label><label>Camera roll (degrees)'''+inp("roll")+'''</label><label>Local recording quota (128–4096 MB)'''+inp("quota_mb")+'''</label><label><input type="checkbox" name="enabled"'''+check("enabled")+'''> I have confirmed the camera is sky-only. Enable local scanning.</label><h2>Connect to NightScanners (optional)</h2><p>Register your station at nightscanners.com when secure registration is available. The service sends only observation metadata, not footage. An approved station and synchronized clock are required for reporting. Keep the token private.</p><label>Station token (leave blank to retain stored token)<input type="password" name="token" autocomplete="new-password" placeholder="'''+("Token stored" if c["token"] else "ns_…")+'''"></label><label><input type="checkbox" name="clear_token"> Remove stored token</label><label><input type="checkbox" name="share"'''+check("share")+'''> Opt in to HTTPS heartbeats and eligible observation metadata</label><label><input type="checkbox" name="calibrated"'''+check("calibrated")+'''> I verified bearing, elevation, roll and field of view against known sky references. Allow provisional angular measurements to be reported for review.</label><button>Save station settings</button></form></section><section><h2>Local motion recordings</h2><p>These are motion candidates, not identified UFOs. No video is uploaded. Review and delete sensitive material locally.</p><ul>'''+("".join(recs) or "<li>No recordings yet.</li>")+'''</ul></section></html>'''
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*a):pass
+    def valid_host(self):
+        return self.headers.get("Host","") in ("localhost:8765","127.0.0.1:8765","localhost","127.0.0.1")
+    def response_headers(self,ctype,length):
+        self.send_response(200);self.send_header("Content-Type",ctype);self.send_header("Content-Length",str(length));self.send_header("Cache-Control","no-store");self.send_header("X-Content-Type-Options","nosniff");self.send_header("X-Frame-Options","DENY");self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");self.end_headers()
+    def html(self,msg=""):
+        data=page(msg).encode();self.response_headers("text/html; charset=utf-8",len(data));self.wfile.write(data)
+    def do_GET(self):
+        if not self.valid_host():self.send_error(403);return
+        p=urlsplit(self.path).path
+        if p=="/":self.html();return
+        if p=="/preview.jpg":path=ROOT/"preview.jpg";typ="image/jpeg"
+        else:
+            m=re.fullmatch(r"/event/(\d{8}T\d{6}_[a-f0-9]{12})/(clip\.avi|event\.json)",p)
+            if not m:self.send_error(404);return
+            path=EVENTS/m[1]/m[2];typ="video/x-msvideo" if m[2].endswith(".avi") else "application/json"
+        if not path.is_file():self.send_error(404);return
+        try:
+            with path.open("rb") as f:
+                self.response_headers(typ,os.fstat(f.fileno()).st_size)
+                while (buf:=f.read(65536)):self.wfile.write(buf)
+        except (OSError,BrokenPipeError):pass
+    def do_POST(self):
+        if not self.valid_host() or self.path!="/save":self.send_error(403);return
+        if self.headers.get("Origin") and self.headers["Origin"] not in ("http://127.0.0.1:8765","http://localhost:8765"):self.send_error(403);return
+        try:
+            n=int(self.headers.get("Content-Length","0"))
+            if not 0<n<=8192:raise ValueError("Invalid form")
+            f=parse_qs(self.rfile.read(n).decode(),keep_blank_values=True)
+            def get(k,d=""):return f.get(k,[d])[0]
+            if not secrets.compare_digest(get("csrf"),CSRF):self.send_error(403);return
+            c=config()
+            for k in ("device","fps","sensitivity","azimuth","elevation","hfov","roll","quota_mb"):c[k]=get(k)
+            for k in ("enabled","share","calibrated"):c[k]=get(k)=="on"
+            if get("clear_token")=="on":c["token"]="";c["share"]=False
+            elif get("token").strip():c["token"]=get("token").strip()
+            c=validate(c);atomic_json(CONFIG,c)
+            self.send_response(303);self.send_header("Location","/");self.send_header("Cache-Control","no-store");self.end_headers()
+        except (ValueError,KeyError,UnicodeError) as e:self.html("Settings not saved: "+str(e))
+if __name__=="__main__":
+    ThreadingHTTPServer(("127.0.0.1",8765),Handler).serve_forever()
+

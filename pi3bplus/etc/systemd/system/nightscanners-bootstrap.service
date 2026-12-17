@@ -1,0 +1,11 @@
+[Unit]
+Description=Install NightScanners camera dependencies
+After=network-online.target systemd-sysusers.service nightscanners-web.service
+Wants=network-online.target
+ConditionPathExists=!/var/lib/nightscanners/deps.ready
+
+[Service]
+Type=oneshot
+ExecStart=/opt/nightscanners/bootstrap.sh
+TimeoutStartSec=30min
+
