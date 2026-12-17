@@ -230,6 +230,89 @@ def save_event(frames,c,first,center,duration,aspect,calibration,samples=None,tr
     except Exception:
         shutil.rmtree(tmp,ignore_errors=True)
         raise
+class StormVideo:
+    """Write local MJPEG AVI on a separate thread using the scanner's existing frames."""
+    def __init__(self, config):
+        self.folder = ROOT / "storm-recordings"
+        self.enabled = bool(config.get("share") and config.get("preview_share"))
+        self.token_hash = __import__("hashlib").sha256(config["token"].encode()).hexdigest()
+        self.limit = min(config.get("quota_mb", 1024), 1024) * 1024**2
+        self.queue = queue.Queue(maxsize=40)
+        self.last_check = self.end = self.lease = 0.
+        self.recording = False
+        self.seq = self.dropped = 0
+        self.error = ""
+        self.worker = None
+
+    def sample(self, frame, now, history, fps):
+        if not self.enabled:
+            return
+        if now-self.last_check >= 1:
+            self.last_check = now
+            cmd = read_json(ROOT/"storm-command.json", {}) or {}
+            self.lease = float(cmd.get("lease",0)) if cmd.get("token_hash")==self.token_hash else 0
+            self.end = float(cmd.get("end",0)) if cmd.get("token_hash")==self.token_hash and cmd.get("boot")==open("/proc/sys/kernel/random/boot_id").read().strip() else 0
+        active = now < self.end and self.end-now <= 7201 and self.lease>0
+        if active and not self.recording:
+            self.seq += 1
+            if self.worker is None:
+                self.worker = threading.Thread(target=self.write,daemon=True)
+                self.worker.start()
+            for when, prior in history:
+                if now-when <= 2:
+                    self.offer((self.seq,when,prior,fps))
+        if active:
+            self.offer((self.seq,now,frame,fps))
+        self.recording = active
+
+    def offer(self, item):
+        try:self.queue.put_nowait(item)
+        except queue.Full:self.dropped += 1
+
+    def prune(self):
+        self.folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+        files=sorted(self.folder.glob("storm-*.avi"),key=lambda p:p.stat().st_mtime)
+        used=sum(p.stat().st_size for p in files)
+        for p in files:
+            if used<self.limit-16*1024**2 and shutil.disk_usage(self.folder).free>256*1024**2:break
+            size=p.stat().st_size;p.unlink();used-=size
+        if shutil.disk_usage(self.folder).free<=256*1024**2:raise OSError("storage full")
+
+    def write(self):
+        out=None;path=None;sequence=None;first=0
+        def finish():
+            nonlocal out,path
+            if out is not None:
+                out.release();out=None
+                if path.is_file() and path.stat().st_size>0:
+                    path.rename(self.folder/path.name[1:])
+                path=None
+        try:
+            while True:
+                try:item=self.queue.get(timeout=1)
+                except queue.Empty:
+                    finish();continue
+                if item is None:break
+                seq,when,frame,fps=item
+                try:
+                    if out is None or sequence!=seq or when-first>=8:
+                        finish();self.prune()
+                        first=when;sequence=seq
+                        stamp=datetime.fromtimestamp(time.time()-(time.monotonic()-when),timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                        path=self.folder/(".storm-"+stamp+".avi")
+                        out=cv2.VideoWriter(str(path),cv2.VideoWriter_fourcc(*"MJPG"),max(1,min(30,fps)),(frame.shape[1],frame.shape[0]))
+                        if not out.isOpened():out=None;raise OSError("video encoder unavailable")
+                    out.write(frame);self.error=""
+                except (OSError,cv2.error) as e:
+                    self.error=str(e)[:90];finish()
+        finally:finish()
+
+    def close(self):
+        if self.worker and self.worker.is_alive():
+            try:self.queue.put(None,timeout=3)
+            except queue.Full:return
+            self.worker.join(timeout=4)
+
 def run_camera(c,recorder,clock):
     cap=cv2.VideoCapture(c["device"],cv2.CAP_V4L2)
     if not cap.isOpened():cap.release();raise RuntimeError("camera not available")
@@ -239,6 +322,7 @@ def run_camera(c,recorder,clock):
     cap.set(cv2.CAP_PROP_FPS,target);cap.set(cv2.CAP_PROP_BUFFERSIZE,1)
     auto=AutoCamera(c)
     calibration=Calibration()
+    storm=StormVideo(c)
     bg=None;ring=collections.deque(maxlen=32);event=None
     receipt_window=collections.deque(maxlen=90);last_receipt=None;late_frames=0;frame_count=0
     start=time.monotonic();last_status=0;last_check=0;last_event=-100;hit=0;fail=0;count=0;last_digest=None;unchanged_since=start;previous_center=None
@@ -263,6 +347,8 @@ def run_camera(c,recorder,clock):
             calibration.sample(frame,c,clock.synced,auto.state)
             aspect=frame.shape[1]/frame.shape[0]
             frame=cv2.resize(frame,(640,480),interpolation=cv2.INTER_AREA)
+            rate=(len(receipt_window)-1)/(received-receipt_window[0]) if len(receipt_window)>1 and received>receipt_window[0] else target
+            storm.sample(frame,received,ring,rate)
             gray=cv2.cvtColor(cv2.resize(frame,(320,240)),cv2.COLOR_BGR2GRAY)
             if bg is None:bg=gray.astype("float32")
             changed=cv2.countNonZero(cv2.threshold(cv2.absdiff(gray,cv2.convertScaleAbs(bg)),c["sensitivity"],255,cv2.THRESH_BINARY)[1])/gray.size
@@ -341,7 +427,7 @@ def run_camera(c,recorder,clock):
                 status("scanning",camera=c["device"],events_this_session=count,short_events_this_session=short_count,recording=bool(event or short),calibration=calibration.snapshot(),camera_profile=profile,actual_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),actual_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
                 last_status=tick
             stop.wait(max(0,1/target-(time.monotonic()-tick)))
-    finally:calibration.close();auto.close();cap.release()
+    finally:storm.close();calibration.close();auto.close();cap.release()
 def main():
     recorder=ClipRecorder();clock=ClockMonitor()
     try:

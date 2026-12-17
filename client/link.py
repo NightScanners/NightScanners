@@ -82,6 +82,10 @@ def cycle():
     r=send("device/telemetry",c["token"],body)
     if not r.get("ok"):
         link_state(state="connection retry",detail=str(r.get("error","no response")),station_id=previous.get("station_id"),token_hash=previous.get("token_hash"),profile_hash=previous.get("profile_hash"),claimed=previous.get("claimed",False));return 30
+    now=time.monotonic()
+    armed=bool(r.get("native_storm_armed") and r.get("claimed") and not r.get("media_paused"))
+    atomic_json(ROOT/"storm-command.json",dict(token_hash=th,boot=open("/proc/sys/kernel/random/boot_id").read().strip(),lease=now+95 if armed else 0,
+        end=now+max(0,min(7200,int(r.get("native_storm_seconds",0))))))
     media={"preview":"off","clips":"off"}
     if c.get("preview_share") or c.get("clip_share"):
         if not r.get("claimed"):
