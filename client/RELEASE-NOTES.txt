@@ -1,3 +1,4 @@
+0.6.14-alpha: When a verified night exposure produces too few compact points, try the next exposure after two seconds. Limit rapid retries to two per cycle. Submit the first viable burst under the existing server limit.
 0.6.13-alpha: With night focus locked, successive calibration bursts test the current exposure, half exposure and quarter exposure. The client checks camera readback before sampling and resumes normal exposure control between bursts.
 0.6.12-alpha: automatic 12-frame calibration bursts on a six-minute cadence; owner dashboard shows burst time, frame and repeatable point counts.
 0.6.11-alpha: adaptive night exposure trials and first-frame catalog solving.

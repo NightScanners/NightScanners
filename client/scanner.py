@@ -386,7 +386,7 @@ def run_camera(c,recorder,clock):
             bracket=auto.bracket
             ready=(bracket is None or (auto.state.get("bracket_ready")==bracket and received-auto.last_change>=2))
             had_frames=bool(calibration.frames)
-            if ready and (had_frames or auto.q.unfinished_tasks==0):
+            if ready and (bracket or not eligible or calibration.solution) and (had_frames or auto.q.unfinished_tasks==0):
                 calibration.sample(frame,c,clock.synced,auto.state)
             if bracket and (not eligible or received>=bracket_until or (had_frames and not calibration.frames)):
                 if had_frames and not calibration.frames:
@@ -396,7 +396,7 @@ def run_camera(c,recorder,clock):
                 auto.restore_exposure=bracket_start
                 auto.bracket=None
                 auto.last=0.
-                bracket_until=received+30
+                bracket_until=received+(2 if had_frames and not calibration.frames else 30)
             if not calibration.frames:
                 auto.sample(frame,clock.synced)
             preview_source=frame if tick-last_status>2 else None

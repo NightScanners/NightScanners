@@ -16,11 +16,13 @@ class Calibration:
         self.try_single=True
         self.burst_due=0.
         self.last_burst=None
+        self.fast_remaining=2
         self.worker=threading.Thread(target=self._work,daemon=True);self.worker.start()
     def close(self):
         self.active=False;self.solution=None
     def invalidate(self,reason):
         self.solution=None;self.key=secrets.token_hex(16);self.frames=[];self.burst_due=0.;self.last_burst=None;self.next_attempt=time.monotonic()+10;self.scene=None;self.reference=None;self.solve_reference=None;self.first_capture=None
+        self.fast_remaining=2
         self.status={"state":reason}
     def sample(self,raw,c,clock_ok,camera_profile=None):
         if not(c["share"] and c["token"] and c.get("auto_calibrate",True)):
@@ -68,6 +70,8 @@ class Calibration:
         if not self.frames:
             self.burst_due=t+BURST_PERIOD
             self.scene=small;self.first_capture=now
+        if not self.frames:
+            self.bracket_capture=bool((camera_profile or {}).get("bracket_ready"))
         self.frames.append(gray)
         if len(self.frames)<BURST_FRAMES:
             self.status={"state":"stacking sky frames","frames":len(self.frames),"target_frames":BURST_FRAMES};return
@@ -81,7 +85,8 @@ class Calibration:
             self.next_attempt=t+60;return
         self.next_attempt=self.burst_due
         self.solve_reference=reference
-        self.pending.put_nowait((self.key,c["token"],{"width":width,"height":height,"camera_key":self.key,"captured_at":captured.isoformat()},frames,reference))
+        body=dict(width=width,height=height,camera_key=self.key,captured_at=captured.isoformat(),local_bracket=self.bracket_capture)
+        self.pending.put_nowait((self.key,c["token"],body,frames,reference))
         self.status={"state":"analyzing stacked sky frames","frames":STACK_COUNT}
     def _work(self):
         while self.active:
@@ -101,10 +106,17 @@ class Calibration:
             del frames
             if not self.active or self.key!=key:
                 self.pending.task_done();continue
+            bracket=body.pop("local_bracket",False)
             if len(stars)<12:
                 self.status={"state":"not enough persistent star candidates",**diagnostics};self.solve_reference=None
-                self.next_attempt=time.monotonic()+90
+                if bracket and self.fast_remaining:
+                    self.fast_remaining-=1
+                    self.next_attempt=self.burst_due=time.monotonic()+2
+                else:
+                    self.fast_remaining=2
+                    self.next_attempt=time.monotonic()+90
                 self.pending.task_done();continue
+            self.fast_remaining=2
             body["stars"]=stars
             self.status={"state":"submitting compact star candidates",**diagnostics}
             reply=send("calibrations",token,body)
