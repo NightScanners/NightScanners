@@ -194,6 +194,7 @@ class AutoCamera:
     def __init__(self,c):
         self.c=c;self.device=c["device"];self.active=True;self.last=0.;self.mode=None
         self.q=queue.Queue(maxsize=1);self.state={"mode":"initializing"};self.last_change=0.;self.day_clipped=0;self.day_manual=False
+        self.bracket=None;self.restore_exposure=None
         self.focus=NightFocus();self.exposure=NightExposure()
         self.thread=threading.Thread(target=self._work,daemon=True);self.thread.start()
     def close(self):
@@ -236,6 +237,22 @@ class AutoCamera:
                 normal=next((k for k,v in modes.items() if "aperture priority" in v),None)
                 if normal is None:normal=next((k for k,v in modes.items() if "auto mode" in v or "automatic" in v),None)
                 manual=next((k for k,v in modes.items() if "manual" in v),None)
+                bracket=self.bracket
+                e=a.get("exposure_time_absolute",{})
+                if desired=="night" and bracket and manual is not None and e:
+                    target=clamp(bracket[0]*bracket[1],e)
+                    changed=self.set("exposure_time_absolute",target,a)
+                    actual=controls(self.device)
+                    if changed:self.last_change=time.monotonic()
+                    observed={k:v.get("value") for k,v in actual.items() if k in self.state.get("controls",{})}
+                    ready=(observed.get("exposure_time_absolute")==target and observed.get("auto_exposure")==manual
+                           and observed.get("focus_automatic_continuous",0)==0)
+                    self.state=dict(self.state,controls=observed,bracket_ready=bracket if ready else None)
+                    continue
+                if self.restore_exposure is not None:
+                    if desired=="night" and self.set("exposure_time_absolute",self.restore_exposure,a):
+                        self.last_change=time.monotonic()
+                    self.restore_exposure=None
                 if desired != "night" and self.focus.steps:
                     changed |= self.focus.restore(a,self.set,time.monotonic())
                 if desired != "night":

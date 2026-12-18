@@ -348,6 +348,9 @@ def run_camera(c,recorder,clock):
     cap.set(cv2.CAP_PROP_FPS,target);cap.set(cv2.CAP_PROP_BUFFERSIZE,1)
     auto=AutoCamera(c)
     calibration=Calibration()
+    exposure_index=0
+    bracket_until=0.
+    bracket_start=None
     storm=StormVideo(c)
     bg=None;ring=collections.deque(maxlen=32);event=None
     receipt_window=collections.deque(maxlen=90);last_receipt=None;late_frames=0;frame_count=0
@@ -369,9 +372,31 @@ def run_camera(c,recorder,clock):
             received=time.monotonic();received_utc=utc()
             if last_receipt is not None and received-last_receipt>2.5/target:late_frames+=1
             last_receipt=received;receipt_window.append(received);frame_count+=1
-            # Let a pending control write finish before starting a burst.
-            if calibration.frames or auto.q.unfinished_tasks == 0:
+            eligible = (c.get("auto_camera",True) and c.get("auto_calibrate",True)
+                        and c.get("share") and c.get("token") and auto.state.get("mode")=="night"
+                        and auto.state.get("night_focus_state") in ("manual","locked")
+                        and auto.state.get("controls",{}).get("exposure_time_absolute",0)>0)
+            due=max(calibration.next_attempt,calibration.burst_due)
+            if eligible and not calibration.frames and auto.bracket is None and received>=max(due,bracket_until) and not calibration.solution:
+                bracket_start=auto.state["controls"]["exposure_time_absolute"]
+                auto.bracket=(bracket_start,(1.,.5,.25)[exposure_index%3])
+                auto.last=0.
+                bracket_until=received+45
+                calibration.try_single=False
+            bracket=auto.bracket
+            ready=(bracket is None or (auto.state.get("bracket_ready")==bracket and received-auto.last_change>=2))
+            had_frames=bool(calibration.frames)
+            if ready and (had_frames or auto.q.unfinished_tasks==0):
                 calibration.sample(frame,c,clock.synced,auto.state)
+            if bracket and (not eligible or received>=bracket_until or (had_frames and not calibration.frames)):
+                if had_frames and not calibration.frames:
+                    exposure_index+=1
+                calibration.frames.clear()
+                calibration.scene=None
+                auto.restore_exposure=bracket_start
+                auto.bracket=None
+                auto.last=0.
+                bracket_until=received+30
             if not calibration.frames:
                 auto.sample(frame,clock.synced)
             preview_source=frame if tick-last_status>2 else None

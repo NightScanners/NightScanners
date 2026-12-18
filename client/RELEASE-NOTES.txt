@@ -1,3 +1,4 @@
+0.6.13-alpha: With night focus locked, successive calibration bursts test the current exposure, half exposure and quarter exposure. The client checks camera readback before sampling and resumes normal exposure control between bursts.
 0.6.12-alpha: automatic 12-frame calibration bursts on a six-minute cadence; owner dashboard shows burst time, frame and repeatable point counts.
 0.6.11-alpha: adaptive night exposure trials and first-frame catalog solving.
 NightScanners Pi client 0.6.10-alpha. SPDX-License-Identifier: MPL-2.0. Recent eligible private clips get priority while older clips continue draining. A clip awaiting a motion report can no longer block unrelated uploads. Existing consent, screening and storage limits apply. External dependencies retain their respective licenses.
