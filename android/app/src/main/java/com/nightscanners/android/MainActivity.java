@@ -41,10 +41,12 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
-    private static final int CAMERA_REQUEST=400,GPS_REQUEST=401;
+    private static final int CAMERA_REQUEST=400,GPS_REQUEST=401,NOTICE_REQUEST=402;
     private static final int BG=Color.rgb(8,16,28),PANEL=Color.rgb(17,32,48),FG=Color.rgb(235,245,251),MUTED=Color.rgb(164,191,205),ACCENT=Color.rgb(105,225,208);
     private LinearLayout content;private EditText name,country,latitude,longitude;
-    private CheckBox useGps,coordinateHistory;private TextView gpsState;
+    private CheckBox useGps,coordinateHistory,dedicatedMode;private TextView gpsState;
+    private CheckBox sensorsEnabled,sensorUpload; private TextView sensorState; private StationSensors stationSensors;
+    private Button sensorOnlyButton,externalSensorButton; private Uri externalSensorUri; private boolean sensorOnlySession;
     private StationGps gps;private Reporter.Profile gpsProfile;
     private TextView updateState;private Button updateLink;
     private boolean releaseChecking;private long lastReleaseCheck=-21600000L;
@@ -61,7 +63,10 @@ public final class MainActivity extends Activity {
     private final Handler cameraHandler=new Handler(Looper.getMainLooper());
     private volatile long lastFrameAt,firstHealthyFrame;
     private volatile int cameraRetries;
-    private boolean cameraStartPending;
+    private boolean cameraStartPending,dedicatedRequested,dedicatedWasBusy,notificationPending;
+    private Reporter.Profile dedicatedPending;
+    private final Handler dedicatedHandler=new Handler(Looper.getMainLooper());
+    private final Runnable dedicatedPulse=new Runnable(){public void run(){if(!foreground||isDestroyed())return;syncDedicated();dedicatedHandler.postDelayed(this,1000L);}};
     private RearCamera camera;private Reporter reporter;private SkyScience science;
     private boolean pendingReport,pendingMedia,pendingPermission,deleting;
     private Reporter.Profile pendingProfile;
@@ -100,7 +105,7 @@ public final class MainActivity extends Activity {
         });
         setContentView(sc);sc.requestApplyInsets();
         add(content,text("NIGHTSCANNERS",27,FG,true),-2,3);
-        add(content,text("NightScanners 0.1.8  •  Free  •  Rear camera only",13,ACCENT,true),-2,8);
+        add(content,text("NightScanners 0.1.9  •  Free  •  Rear camera only",13,ACCENT,true),-2,8);
         updateState=text("Software update status",13,MUTED,false);add(content,updateState,-2,8);
         LinearLayout cam=panel();
         cameraState=text("Camera stopped",18,FG,true);add(cam,cameraState,-2,8);
@@ -112,10 +117,14 @@ public final class MainActivity extends Activity {
         add(content,cam,-2,14);
         LinearLayout actions=panel();
         add(actions,text("Observe and contribute",18,FG,true),-2,7);
-        add(actions,text("Point the rear camera only at the sky. Reporting is the standard mode; private images are uploaded only after the station is claimed. No microphone, ads, purchases or background recording.",13,MUTED,false),-2,10);
+        add(actions,text("Point the rear camera only at the sky. Verify your email on the dashboard and claim the station to begin reporting. No microphone, ads or purchases. Dedicated mode is optional and keeps a visible Stop notification.",13,MUTED,false),-2,10);
+        dedicatedMode=new CheckBox(this);dedicatedMode.setTextColor(FG);
+        dedicatedMode.setText("Dedicated station: keep scanning with screen off or app minimized");
+        dedicatedMode.setChecked(false);add(actions,dedicatedMode,-2,5);
+        add(actions,text("Only for a sky-facing, preferably plugged-in spare phone. Camera use remains visible in a persistent notification. Stops on permission withdrawal, reboot, app update or Stop camera. No automatic restart after reboot.",13,MUTED,false),-2,8);
         startReport=button("Start & report",true,v->requestStart(true,true));add(actions,startReport,-2,6);
         startLocal=button("Observe locally only",false,v->requestStart(false,false));add(actions,startLocal,-2,6);
-        stop=button("Stop camera & reporting",false,v->stopScan("Stopped — no further reporting"));stop.setEnabled(false);add(actions,stop,-2,0);
+        stop=button("Stop camera & reporting",false,v->{if(DedicatedStationService.busy()){DedicatedStationService.requestStop(this);syncDedicated();}else stopScan("Stopped — no further reporting");});stop.setEnabled(false);add(actions,stop,-2,0);
         add(content,actions,-2,14);
         LinearLayout info=panel();add(info,text("Station setup",18,FG,true),-2,6);
         add(info,text("Use a fresh phone GPS fix at the start of reporting. Coordinates are private and used for star calibration and sky-object comparison. No location history or background tracking. Turn GPS off below to enter manual coordinates.",13,MUTED,false),-2,8);
@@ -139,10 +148,20 @@ public final class MainActivity extends Activity {
         add(info,button("Open private dashboard",false,v->open("/dashboard")),-2,0);
         add(content,info,-2,14);
         LinearLayout privacy=panel();add(privacy,text("Privacy and storage",18,FG,true),-2,8);
-        add(privacy,text("Scanning stops when the app leaves the foreground. An upload already in progress may finish. Local recordings, timing metadata and short-event trigger images are limited to 20 events / 64 MiB. Brief flash recordings and short-event video stay local. Strong short streaks may report metadata only. Ordinary website images and clips follow the station privacy settings.",13,MUTED,false),-2,10);
+        sensorsEnabled=new CheckBox(this);sensorsEnabled.setTextColor(FG);sensorsEnabled.setText("Optional onboard motion and environmental sensors");sensorsEnabled.setChecked(prefs.getBoolean("station_sensors",false));add(privacy,sensorsEnabled,-2,6);
+        sensorUpload=new CheckBox(this);sensorUpload.setTextColor(FG);sensorUpload.setText("Optional private sensor uploads (website consent also required)");
+        sensorUpload.setChecked(false);add(privacy,sensorUpload,-2,6);
+        externalSensorButton=button("Select external instrument JSON file",false,v->{
+            Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);pick.setType("application/json");pick.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(pick,8402);
+        });add(privacy,externalSensorButton,-2,6);
+        sensorOnlyButton=button("Start sensors only (no camera)",false,v->startSensorsOnly());add(privacy,sensorOnlyButton,-2,6);
+        sensorState=text("Sensors idle. Start a foreground camera or sensor-only session.",13,MUTED,false);add(privacy,sensorState,-2,6);
+        sensorsEnabled.setOnCheckedChangeListener((v,enabled)->prefs.edit().putBoolean("station_sensors",enabled).apply());
+        add(privacy,text("Reads available motion, magnetic, pressure, light, proximity, temperature and humidity sensors in the foreground only. No microphone or additional location tracking. Uploads are optional and require separate website consent. External instruments can provide a fresh typed JSON sample through a selected document. Optional sensor reporting uses foreground sessions, not dedicated background camera mode. Vibration readings are not confirmed earthquakes.",13,MUTED,false),-2,6);
+        add(privacy,text("Normal scanning stops when the app leaves the foreground. Explicit dedicated mode can continue while minimized or screen off, with a visible Stop notification. An upload already in progress may finish. Local recordings, timing metadata and short-event trigger images are limited to 20 events / 64 MiB. Brief flash recordings and short-event video stay local. Strong short streaks may report metadata only. Ordinary website images and clips follow the station privacy settings.",13,MUTED,false),-2,10);
         coordinateHistory=new CheckBox(this);coordinateHistory.setTextColor(FG);coordinateHistory.setText("Preserve coordinated sky context locally (optional)");coordinateHistory.setChecked(prefs.getBoolean("coordination_local_opt_in",false));add(privacy,coordinateHistory,-2,6);
         coordinateHistory.setOnCheckedChangeListener((v,enabled)->prefs.edit().putBoolean("coordination_local_opt_in",enabled).apply());
-        add(privacy,text("Requires separate evidence-coordination consent on your claimed station dashboard. During foreground reporting, a rolling in-memory history keeps up to six minutes of reduced grayscale sky frames (one per second; max 8 MiB). Only advisory windows are saved as private local context clips. No automatic upload, background capture, or extra camera access. Stop reporting to change this option.",13,MUTED,false),-2,6);
+        add(privacy,text("Requires separate evidence-coordination consent on your claimed station dashboard. During active reporting, a rolling in-memory history keeps up to six minutes of reduced grayscale sky frames (one per second; max 8 MiB). Only advisory windows are saved as private local context clips. No automatic context upload or extra camera access. Stop reporting to change this option.",13,MUTED,false),-2,6);
         add(privacy,button("Tornado warning recordings",false,v->viewStormRecordings()),-2,6);
         add(privacy,text("While reporting, an armed station automatically saves rear-camera video during matching official tornado warnings. Warning clips use up to 1 GB of private storage.",13,MUTED,false),-2,6);
         add(privacy,button("View local recordings",false,v->viewLocalRecordings()),-2,6);
@@ -179,18 +198,19 @@ public final class MainActivity extends Activity {
         return new Reporter.Profile(n,c,lat,lon,media);
     }
     private void requestStart(boolean report,boolean media){
-        if(running||pendingPermission||cameraStartPending||deleting||gpsProfile!=null)return;
+        if(running||DedicatedStationService.busy()||dedicatedPending!=null||pendingPermission||cameraStartPending||deleting||gpsProfile!=null)return;
+        dedicatedRequested=report&&dedicatedMode.isChecked();
         Reporter.Profile p=null;
         if(report)try{p=profile(media);}catch(IllegalArgumentException e){notice("Station setup",e.getMessage());return;}
         final Reporter.Profile selected=p;
         boolean hasPermission=checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;
         if(report){
             // Affirmative action; no station is registered and no frame leaves the device before consent.
-            if(!prefs.getBoolean("report_disclosure_v2",false)||!hasPermission){
+            if(!prefs.getBoolean("report_disclosure_v3",false)||!hasPermission){
                 new AlertDialog.Builder(this).setTitle("Start sky reporting?")
-                    .setMessage("NightScanners uses only the rear camera while this app is open. Start & report registers a private station at NightScanners.com and sends camera status, motion measurements, star positions, station name/country and private station coordinates from one foreground GPS fix (if enabled and granted), or coordinates you enter manually. GPS stops after obtaining a fix; no background tracking or location history. Coordinates are used for sky calibration and matching, not public mapping. Once you claim the station, it also sends private sky-only snapshots and motion clips. You can stop at any time. Do not aim at people, homes or private areas. No ads or purchases. OpenAI analysis is separately controlled on the website. Brief flashes and short-event video stay local; strong short streaks may report metadata only. An optional software version check runs when reporting begins; it sends no station or camera data. You can use Local only without transmitting data.")
+                    .setMessage("NightScanners uses only the rear camera. Normal mode stops when you leave the app; explicitly selected dedicated mode may continue while minimized or screen off with a visible Stop notification. Start & report starts private setup at NightScanners.com and sends camera status, station name/country and private station coordinates from one foreground GPS fix (if enabled and granted), or coordinates you enter manually. GPS stops after obtaining a fix; no background tracking or location history. Coordinates are used for sky calibration and matching, not public mapping. After you verify your email and claim the station, it sends motion measurements, star positions, private sky-only snapshots and motion clips. You can stop at any time. Do not aim at people, homes or private areas. No ads or purchases. OpenAI analysis is separately controlled on the website. Brief flashes and short-event video stay local; strong short streaks may report metadata only. An optional software version check runs when reporting begins; it sends no station or camera data. You can use Local only without transmitting data.")
                     .setPositiveButton("I agree — start & report",(d,w)->{
-                        prefs.edit().putBoolean("report_disclosure_v2",true).apply();beginReporting(selected);
+                        prefs.edit().putBoolean("report_disclosure_v3",true).apply();beginReporting(selected);
                     })
                     .setNeutralButton("Local only",(d,w)->authorize(false,null))
                     .setNegativeButton("Cancel",null).show();
@@ -255,6 +275,12 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] grants){
         super.onRequestPermissionsResult(code,permissions,grants);
+        if(code==NOTICE_REQUEST){
+            notificationPending=false;
+            if(grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED)resumeDedicatedStart();
+            else{dedicatedPending=null;notice("Visible notification required","Dedicated camera mode requires permission to show its persistent Stop notification.");}
+            return;
+        }
         if(code==GPS_REQUEST){
             if(gpsProfile!=null&&gpsPermissionPending){gpsPermissionPending=false;gpsPermissionResolved=true;resumeGps();}
             return;
@@ -272,13 +298,60 @@ public final class MainActivity extends Activity {
         if(!running&&!deleting)startScan(report,p);
     }
     private void setControls(boolean active){
+        active=active||DedicatedStationService.busy();
+        if(dedicatedMode!=null)dedicatedMode.setEnabled(!active);
         startReport.setEnabled(!active);startLocal.setEnabled(!active);stop.setEnabled(active);
         if(coordinateHistory!=null)coordinateHistory.setEnabled(!active);
+        if(sensorsEnabled!=null)sensorsEnabled.setEnabled(!active);
+        if(sensorUpload!=null)sensorUpload.setEnabled(!active);if(sensorOnlyButton!=null)sensorOnlyButton.setEnabled(!active);if(externalSensorButton!=null)externalSensorButton.setEnabled(!active);
         name.setEnabled(!active);country.setEnabled(!active);useGps.setEnabled(!active);latitude.setEnabled(!active&&!useGps.isChecked());longitude.setEnabled(!active&&!useGps.isChecked());
     }
     private void startScan(boolean report,Reporter.Profile p){
+        if(DedicatedStationService.busy())return;
+        if(report&&dedicatedRequested){prepareDedicated(p);return;}
         cameraRetries=0;resolutionTier=ResolutionPolicy.FULL_HD;resolutionChanging=false;
         startScan(report,p,false);
+    }
+    private void prepareDedicated(Reporter.Profile p){
+        if(p==null||!foreground||running||DedicatedStationService.busy())return;
+        dedicatedPending=p;
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+            notificationPending=true;requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTICE_REQUEST);return;
+        }
+        resumeDedicatedStart();
+    }
+    private void resumeDedicatedStart(){
+        if(!foreground||notificationPending||dedicatedPending==null)return;
+        Reporter.Profile p=dedicatedPending;dedicatedPending=null;
+        if(!DedicatedStationService.notificationsAllowed(this)){
+            notice("Visible notification required","Enable NightScanners notifications to use the dedicated camera.");return;
+        }
+        if(!DedicatedStationService.begin(this,p,coordinateHistory!=null&&coordinateHistory.isChecked())){
+            notice("Dedicated station",DedicatedStationService.message());return;
+        }
+        SharedPreferences.Editor save=prefs.edit().putString("name",p.name).putString("country",p.country);
+        if(!useGps.isChecked())save.putString("lat",p.lat==null?"":p.lat.toString()).putString("lon",p.lon==null?"":p.lon.toString());
+        save.apply();syncDedicated();
+    }
+    private void syncDedicated(){
+        boolean busy=DedicatedStationService.busy();
+        if(busy){
+            dedicatedWasBusy=true;setControls(true);deleteData.setEnabled(false);clearClips.setEnabled(false);
+            preview.setImageDrawable(null);cameraState.setText("Dedicated camera · notification controls recording");
+            networkState.setText(DedicatedStationService.message());health.setText(DedicatedStationService.diagnostics());
+            starState.setText(DedicatedStationService.calibration());
+            eventsState.setText("Dedicated session: "+DedicatedStationService.events()+" saved observations · not identifications");
+            int id=DedicatedStationService.stationId();
+            if(id>0){
+                stationId=id;stationState.setText("Station #"+id+(DedicatedStationService.claimed()?" · Claimed":" · Verify email and claim on website to report"));
+                if(claimCode==null)try{StationIdentity saved=StationIdentity.existing(this);if(saved!=null)claimCode=saved.claim;}catch(Exception ignored){}
+                claim.setEnabled(!DedicatedStationService.claimed()&&claimCode!=null);
+            }
+        }else if(dedicatedWasBusy){
+            dedicatedWasBusy=false;setControls(running);deleteData.setEnabled(!deleting);clearClips.setEnabled(true);
+            cameraState.setText("Camera stopped");networkState.setText(DedicatedStationService.message());
+            if(claimCode!=null)claim.setEnabled(true);
+        }
     }
     private void startScan(boolean report,Reporter.Profile p,boolean recovering){
         if(running)return;
@@ -296,13 +369,17 @@ public final class MainActivity extends Activity {
                     public void status(String s){runOnUiThread(()->{if(running&&generation==g)networkState.setText(s);});}
                     public void registration(int id,boolean claimed,String code){
                         runOnUiThread(()->{if(!running||generation!=g)return;stationId=id;claimCode=code;
-                            stationState.setText("Station #"+id+(claimed?" · Claimed":" · Claim on website for private media"));
+                            stationState.setText("Station #"+id+(claimed?" · Claimed":" · Verify email and claim on website to report"));
                             claim.setEnabled(!claimed);});
                     }
                 },coordinateHistory!=null&&coordinateHistory.isChecked());
             }catch(Exception e){notice("Station identity","Cannot open private station credentials. No reporting started.");return;}
         }
         reporter=r;running=true;resolutionChanging=false;qualityWindowStart=SystemClock.elapsedRealtime();qualityPreviousFrames=0;qualityPreviousDrops=0;if(!recovering)events=0;lastPreview=0;lastFrameAt=SystemClock.elapsedRealtime();firstHealthyFrame=0;setControls(true);
+        if(sensorsEnabled!=null&&sensorsEnabled.isChecked()){
+            try{stationSensors=new StationSensors(this,sensorState);stationSensors.start();}catch(RuntimeException e){stationSensors=null;sensorState.setText("Optional sensors unavailable; camera unaffected.");}
+        }
+        sensorOnlySession=false;if(sensorUpload!=null&&sensorUpload.isChecked()&&reporter!=null)startSensorPulse(g);
         if(report&&prefs.getBoolean("auto_release_check",true))checkRelease(false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         cameraState.setText("Opening verified rear camera…");
@@ -347,6 +424,39 @@ public final class MainActivity extends Activity {
         camera.start();
         watchCamera(report,p,g);
     }
+    private void startSensorPulse(long g){
+        cameraHandler.postDelayed(()->{
+            if(!running||!foreground||generation!=g)return;
+            if(sensorUpload!=null&&sensorUpload.isChecked()&&reporter!=null){
+                try{JSONObject sample=stationSensors==null?new JSONObject():stationSensors.snapshot();
+                reporter.submitSensors(sample,getContentResolver(),externalSensorUri,sensorOnlySession);}catch(RuntimeException ignored){}
+            }
+            startSensorPulse(g);
+        },5000);
+    }
+    private void startSensorsOnly(){
+        if(running||deleting||!foreground||DedicatedStationService.busy())return;
+        if(!sensorsEnabled.isChecked()&&externalSensorUri==null){notice("Optional sensors","Enable onboard sensors or select an external instrument file.");return;}
+        if(sensorUpload.isChecked()){
+            new AlertDialog.Builder(this).setTitle("Private sensor reporting?")
+                .setMessage("This starts no camera. Numeric readings may be sent once a minute to NightScanners using your claimed station token. Website owner consent is required. No audio or photos are uploaded. No GPS fix is requested in this mode.")
+                .setPositiveButton("Start sensor reporting",(dialog,which)->beginSensorsOnly(true)).setNegativeButton("Cancel",null).show();
+        }else beginSensorsOnly(false);
+    }
+    private void beginSensorsOnly(boolean upload){
+        final long g=++generation;Reporter r=null;
+        if(upload)try{
+            Reporter.Profile p=profile(false);StationIdentity id=StationIdentity.getOrCreate(this);claimCode=id.claim;
+            r=new Reporter(id,p,new Reporter.Listener(){
+                public void status(String v){runOnUiThread(()->{if(running&&generation==g)networkState.setText(v);});}
+                public void registration(int i,boolean claimed,String code){runOnUiThread(()->{if(running&&generation==g){stationId=i;claimCode=code;stationState.setText("Station #"+i+(claimed?" · Claimed":" · Claim on website"));claim.setEnabled(!claimed);}});}
+            });
+        }catch(Exception e){notice("Station setup","Enter valid station details before reporting.");return;}
+        reporter=r;running=true;sensorOnlySession=true;setControls(true);
+        if(sensorsEnabled.isChecked()){stationSensors=new StationSensors(this,sensorState);stationSensors.start();}
+        cameraState.setText("Sensor-only session — camera off");networkState.setText(upload?"Waiting for private sensor reporting":"Local sensors only");
+        startSensorPulse(g);
+    }
     private void checkCaptureQuality(boolean report,Reporter.Profile p,long g,JSONObject capture){
         if(!running||!foreground||generation!=g||resolutionChanging)return;
         long now=SystemClock.elapsedRealtime(),elapsed=now-qualityWindowStart;
@@ -367,6 +477,8 @@ public final class MainActivity extends Activity {
         },5000);
     }
     private void closeCapture(){
+        if(stationSensors!=null){try{stationSensors.stop();}catch(RuntimeException ignored){}stationSensors=null;}
+        if(sensorState!=null)sensorState.setText("Sensors idle. Start a foreground camera or sensor-only session.");
         Reporter r=reporter;reporter=null;if(r!=null)r.stop();
         RearCamera c=camera;camera=null;if(c!=null)c.stop();
         SkyScience s=science;science=null;if(s!=null)s.stop();
@@ -401,17 +513,18 @@ public final class MainActivity extends Activity {
         preview.setImageDrawable(null);cameraState.setText("Camera stopped");networkState.setText(reason);
         if(claimCode!=null)claim.setEnabled(true);
     }
-    @Override protected void onResume(){super.onResume();foreground=true;resumeGps();resumeCameraStart();releaseHandler.removeCallbacks(releasePulse);releasePulse.run();}
+    @Override protected void onResume(){super.onResume();foreground=true;resumeGps();resumeCameraStart();resumeDedicatedStart();dedicatedHandler.removeCallbacks(dedicatedPulse);dedicatedPulse.run();releaseHandler.removeCallbacks(releasePulse);releasePulse.run();}
     @Override protected void onPause(){
-        foreground=false;releaseHandler.removeCallbacks(releasePulse);
+        foreground=false;releaseHandler.removeCallbacks(releasePulse);dedicatedHandler.removeCallbacks(dedicatedPulse);
+        if(!notificationPending)dedicatedPending=null;
         if(gpsProfile!=null&&!gpsPermissionPending){clearGps();gpsState.setText("GPS request cancelled on leaving the app.");}
         if(running)stopScan("Stopped on leaving the app — reopen and start to report.");
         super.onPause();
     }
     @Override protected void onStop(){super.onStop();if(gpsProfile!=null||cameraStartPending||pendingPermission)stopScan("Setup cancelled when leaving the app.");}
-    @Override protected void onDestroy(){releaseHandler.removeCallbacksAndMessages(null);cameraHandler.removeCallbacksAndMessages(null);clearGps();if(running)stopScan("Stopped");super.onDestroy();}
+    @Override protected void onDestroy(){dedicatedHandler.removeCallbacksAndMessages(null);dedicatedPending=null;releaseHandler.removeCallbacksAndMessages(null);cameraHandler.removeCallbacksAndMessages(null);clearGps();if(running)stopScan("Stopped");super.onDestroy();}
     private void automaticReleaseCheck(){
-        if(foreground&&prefs.getBoolean("report_disclosure_v2",false)&&prefs.getBoolean("auto_release_check",true))checkRelease(false);
+        if(foreground&&prefs.getBoolean("report_disclosure_v3",false)&&prefs.getBoolean("auto_release_check",true))checkRelease(false);
     }
     private void checkRelease(boolean manual){
         if(ReleaseNotice.installedFromPlay(this)){
@@ -448,45 +561,8 @@ public final class MainActivity extends Activity {
         if(Build.VERSION.SDK_INT>=33){PersistableBundle extras=new PersistableBundle();extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE,true);clip.getDescription().setExtras(extras);}
         c.setPrimaryClip(clip);Toast.makeText(this,"Private claim code copied",Toast.LENGTH_SHORT).show();
     }
-    private static boolean eventFile(File f){return f.isFile()&&f.getName().matches("android_[A-Za-z0-9_-]{16}\\.(avi|jpg|json)");}
-    private static void writeLocal(File file,byte[] bytes)throws java.io.IOException{
-        File temp=new File(file.getParentFile(),"."+file.getName()+".tmp");
-        try{
-            try(FileOutputStream out=new FileOutputStream(temp)){out.write(bytes);}
-            if(!temp.renameTo(file))throw new java.io.IOException("recording rename failed");
-        }finally{temp.delete();}
-    }
-    private synchronized boolean saveLocal(long g,SkyScience.Event e){
-        if(!running||generation!=g||!e.id.matches("android_[A-Za-z0-9_-]{16}")||
-                (e.avi==null&&e.trigger==null)||e.avi!=null&&e.avi.length>8*1024*1024||
-                e.trigger!=null&&e.trigger.length>ResolutionPolicy.JPEG_LIMIT||e.recording==null)return false;
-        File dir=new File(getFilesDir(),"recordings");if(!dir.exists()&&!dir.mkdirs())return false;
-        File avi=new File(dir,e.id+".avi"),jpg=new File(dir,e.id+".jpg"),json=new File(dir,e.id+".json");
-        try{
-            if(e.avi!=null)writeLocal(avi,e.avi);
-            if(e.trigger!=null)writeLocal(jpg,e.trigger);
-            byte[] meta=e.recording.toString().getBytes(StandardCharsets.UTF_8);
-            if(meta.length>32768)throw new java.io.IOException("metadata limit");
-            writeLocal(json,meta);
-        }catch(Exception ignored){avi.delete();jpg.delete();json.delete();return false;}
-        File[] files=dir.listFiles(MainActivity::eventFile);
-        if(files!=null){
-            Arrays.sort(files,Comparator.comparingLong(File::lastModified).reversed());
-            Map<String,Long> totals=new LinkedHashMap<>();
-            for(File f:files){
-                String id=f.getName().substring(0,f.getName().lastIndexOf('.'));
-                totals.put(id,totals.getOrDefault(id,0L)+f.length());
-            }
-            long total=0;int i=0;
-            for(Map.Entry<String,Long> row:totals.entrySet()){
-                total+=row.getValue();
-                if(i++>=20||total>64L*1024*1024){
-                    for(String ext:new String[]{".avi",".jpg",".json"})new File(dir,row.getKey()+ext).delete();
-                }
-            }
-        }
-        return json.isFile()&&(avi.isFile()||jpg.isFile());
-    }
+    private static boolean eventFile(File f){return LocalRecordings.eventFile(f);}
+    private boolean saveLocal(long g,SkyScience.Event e){return LocalRecordings.save(getFilesDir(),e,()->running&&generation==g);}
     private File stormExport;
     private void viewStormRecordings(){
         File dir=new File(getFilesDir(),"storm-recordings");
@@ -502,6 +578,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
+        if(code==8402){if(result==RESULT_OK&&data!=null&&data.getData()!=null){externalSensorUri=data.getData();externalSensorButton.setText("External instrument document selected");}return;}
         if(code!=8401||result!=RESULT_OK||data==null||data.getData()==null||stormExport==null)return;
         File source=stormExport;stormExport=null;android.net.Uri target=data.getData();
         new Thread(()->{try(java.io.OutputStream out=getContentResolver().openOutputStream(target)){
@@ -556,11 +633,13 @@ public final class MainActivity extends Activity {
     }
     private synchronized void deleteLocalClips(){File[] storm=new File(getFilesDir(),"storm-recordings").listFiles();if(storm!=null)for(File f:storm)if(f.isFile())f.delete();File[] fs=new File(getFilesDir(),"recordings").listFiles();if(fs!=null)for(File f:fs)if(f.isFile())f.delete();}
     private void confirmLocalDelete(){
+        if(DedicatedStationService.busy()){notice("Stop camera first","Stop dedicated capture before deleting local data.");return;}
         new AlertDialog.Builder(this).setTitle("Delete local clips?").setMessage("This permanently removes recordings saved by this app on the phone. Website copies are managed separately.")
             .setPositiveButton("Delete local clips",(d,w)->{if(running)stopScan("Stopped for local cleanup");deleteLocalClips();Toast.makeText(this,"Local recordings removed",Toast.LENGTH_SHORT).show();})
             .setNegativeButton("Cancel",null).show();
     }
     private void confirmStationDelete(){
+        if(DedicatedStationService.busy()){notice("Stop camera first","Stop dedicated capture before deleting station data.");return;}
         new AlertDialog.Builder(this).setTitle("Delete station and associated data")
             .setMessage("Claimed stations and accounts can be permanently deleted from the NightScanners website. For an unclaimed Android station, you can remove its server record and local identity directly. Camera and reporting stop first.")
             .setPositiveButton("Website deletion",(d,w)->{if(running)stopScan("Stopped for data deletion");open("/account/data");})
@@ -568,6 +647,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Cancel",null).show();
     }
     private void deleteUnclaimed(){
+        if(DedicatedStationService.busy())return;
         if(running)stopScan("Stopped for data deletion");
         deleting=true;deleteData.setEnabled(false);startReport.setEnabled(false);startLocal.setEnabled(false);
         new Thread(()->{

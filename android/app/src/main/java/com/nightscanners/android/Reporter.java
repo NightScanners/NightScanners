@@ -20,7 +20,7 @@ import org.json.JSONObject;
 /** Authenticated outbound HTTPS only. Reporting is never started without the user's affirmative choice. */
 final class Reporter {
     static final String BASE="https://nightscanners.com";
-    static final String VERSION="android-0.1.8";
+    static final String VERSION="android-0.1.9";
     interface Listener {void status(String s);void registration(int stationId,boolean claimed,String claim);}
     interface CalibrationListener {void solution(JSONObject result);}
     static final class Profile {
@@ -65,7 +65,7 @@ final class Reporter {
     Reporter(StationIdentity id,Profile p,Listener l){this(id,p,l,false);}
     Reporter(StationIdentity id,Profile p,Listener l,boolean coordinate){identity=id;profile=p;listener=l;coordinateLocally=coordinate;}
     private volatile long stormLease,stormEnd;
-    boolean stormArmed(){return active&&registered&&claimed&&profile.media&&!paused&&SystemClock.elapsedRealtime()<Math.max(stormEnd,stormLease);}
+    boolean stormArmed(){return active&&registered&&claimed&&profile.media&&!paused&&SystemClock.elapsedRealtime()<stormLease;}
     boolean stormWarning(){return stormArmed()&&SystemClock.elapsedRealtime()<stormEnd;}
     boolean coordinationRequested(){return coordinateLocally;}
     boolean coordinationReady(){CoordinationState c=coordination;return coordinateLocally&&active&&registered&&claimed&&!paused&&clockSynced()&&c!=null&&SystemClock.elapsedRealtime()-c.checked<=75000L;}
@@ -192,8 +192,12 @@ final class Reporter {
                 long seen=SystemClock.elapsedRealtime();
                 stormLease=r.body.optBoolean("native_storm_armed")?seen+95000:0;
                 stormEnd=seen+1000L*Math.max(0,Math.min(7200,r.body.optInt("native_storm_seconds",0)));
+                if(!claimed){
+                    if(active)listener.status("Setup pending. Verify email on your dashboard and claim this station to report motion.");
+                    return;
+                }
                 drainPending();
-                String status=claimed?"Reporting motion and camera status":"Reporting metadata; claim this station to receive private images.";
+                String status="Reporting motion and camera status";
                 if(claimed&&profile.media&&!paused&&active&&clockSynced()&&SystemClock.elapsedRealtime()>=nextPreview&&System.currentTimeMillis()-f.utcMs<90000){
                     Reply image=request("/api/v1/device/media/preview",f.jpeg,"image/jpeg",Instant.ofEpochMilli(f.utcMs).toString(),true);
                     if(!image.body.optBoolean("ok")){rejected(image);nextPreview=retryAt(image,60);}
@@ -271,7 +275,7 @@ final class Reporter {
         }
     }
     void event(SkyScience.Event e){
-        if(!active)return;
+        if(!active || !claimed)return;
         if(!enqueue(()->{
             JSONObject report=json("event_id",e.id,"observed_at",Instant.ofEpochMilli(e.utcMs).toString(),"duration_seconds",e.duration,"image_metrics",e.metrics);
             try{if(e.skySamples!=null)report.put("sky_samples",e.skySamples);}catch(Exception ignored){return;}
@@ -290,6 +294,26 @@ final class Reporter {
                 }catch(Exception e1){nextClip=SystemClock.elapsedRealtime()+60000L;if(active)listener.status("Motion reported · video retained locally");}
             }else if(active)listener.status("Motion candidate reported · video local or deferred");
         })&&active)listener.status("Reporting queue full; recording stays local.");
+    }
+    private volatile boolean sensorQueued;
+    private volatile long nextSensor;
+    void submitSensors(JSONObject nativeValues, android.content.ContentResolver resolver, android.net.Uri external, boolean sensorOnly){
+        long now=SystemClock.elapsedRealtime();
+        if(!active||sensorQueued||now<nextSensor)return;
+        sensorQueued=true;nextSensor=now+65000L;
+        if(!enqueue(()->{try{
+            if(sensorOnly&&!registered&&!enroll())return;
+            if(sensorOnly&&registered&&!claimed){Reply state=post("station/heartbeat",json());if(state.body.optBoolean("ok")){claimed="approved".equals(state.body.optString("state"));update(state);}}
+            if(!registered||!claimed||!active){if(sensorOnly)listener.status("Claim station and activate optional sensors on the website.");return;}
+            JSONObject merged=SensorPayload.external(resolver,external);
+            java.util.Iterator<String> it=nativeValues.keys();while(it.hasNext()){
+                String k=it.next();Object v=nativeValues.get(k);if(v instanceof Number)SensorPayload.put(merged,k,((Number)v).doubleValue());
+            }
+            if(merged.length()==0)return;
+            Reply r=post("station/sensors",json("observed_at",Instant.now().toString(),"values",merged));
+            if(!r.body.optBoolean("ok")){if(r.code==401)rejected(r);if(sensorOnly)listener.status("Sensor report not accepted; check station owner consent.");}
+            else if(sensorOnly)listener.status("Private sensor sample accepted.");
+        }catch(Exception e){if(sensorOnly&&active)listener.status("Sensor connection unavailable; retrying during this session.");}finally{sensorQueued=false;}}))sensorQueued=false;
     }
     void stop(){
         active=false;coordination=null;HttpsURLConnection c=inFlight;if(c!=null)c.disconnect();
