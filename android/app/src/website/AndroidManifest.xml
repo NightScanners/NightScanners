@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application>
+        <service android:name=".DedicatedStationService" android:exported="false" android:foregroundServiceType="camera"/>
         <activity android:name=".WebsiteUpdates" android:exported="false" android:label="NightScanners automatic updates"/>
         <receiver android:name=".UpdateReschedule" android:exported="false"><intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>
         <receiver android:name=".UpdateResult" android:exported="false"/>

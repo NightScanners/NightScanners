@@ -17,7 +17,7 @@ public final class WebsiteUpdates extends Activity {
         super.onCreate(saved);
         if(ReleaseNotice.installedFromPlay(this)){finish();return;}
         granting=saved!=null&&saved.getBoolean("granting");
-        LinearLayout layout=new LinearLayout(this);layout.setOrientation(1);int pad=(int)(20*getResources().getDisplayMetrics().density);
+        LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);int pad=(int)(20*getResources().getDisplayMetrics().density);
         layout.setPadding(pad,pad,pad,pad);setContentView(layout);
         TextView intro=new TextView(this);intro.setText("Receive signed NightScanners website releases automatically. Android checks about every six hours when online. On some phones Android asks you to approve each update. Installing an update may interrupt camera reporting.");layout.addView(intro);
         status=new TextView(this);layout.addView(status);

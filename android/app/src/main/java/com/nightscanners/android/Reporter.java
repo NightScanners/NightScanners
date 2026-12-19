@@ -20,7 +20,7 @@ import org.json.JSONObject;
 /** Authenticated outbound HTTPS only. Reporting is never started without the user's affirmative choice. */
 final class Reporter {
     static final String BASE="https://nightscanners.com";
-    static final String VERSION="android-0.1.9";
+    static final String VERSION="android-"+BuildConfig.VERSION_NAME;
     interface Listener {void status(String s);void registration(int stationId,boolean claimed,String claim);}
     interface CalibrationListener {void solution(JSONObject result);}
     static final class Profile {

@@ -1,1 +1,1 @@
-Android 0.1.10 beta: optional foreground sensor support and consent-based reporting, external numeric document bridge, sensor-only mode, existing dedicated camera mode. No sensor reporting by default. Hardware field validation pending.
+NightScanners Android 0.1.11 (build 12). Display and reporting version now derive from the generated Android build version. Optional sensors and existing camera functionality unchanged. Website update layout constant and manifest lint fixed without changing camera permissions.

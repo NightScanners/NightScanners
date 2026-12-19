@@ -105,7 +105,7 @@ public final class MainActivity extends Activity {
         });
         setContentView(sc);sc.requestApplyInsets();
         add(content,text("NIGHTSCANNERS",27,FG,true),-2,3);
-        add(content,text("NightScanners 0.1.9  •  Free  •  Rear camera only",13,ACCENT,true),-2,8);
+        add(content,text("NightScanners "+BuildConfig.VERSION_NAME+"  •  Free  •  Rear camera only",13,ACCENT,true),-2,8);
         updateState=text("Software update status",13,MUTED,false);add(content,updateState,-2,8);
         LinearLayout cam=panel();
         cameraState=text("Camera stopped",18,FG,true);add(cam,cameraState,-2,8);
