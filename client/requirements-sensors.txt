@@ -1,0 +1,12 @@
+adafruit-blinka
+adafruit-circuitpython-icm20x
+adafruit-circuitpython-shtc3
+adafruit-circuitpython-lps2x
+adafruit-circuitpython-tcs34725
+adafruit-circuitpython-pm25
+adafruit-circuitpython-scd4x
+adafruit-circuitpython-mlx90614
+adafruit-circuitpython-ltr390
+adafruit-circuitpython-bme680
+adafruit-circuitpython-ina260
+sensirion-i2c-sen5x

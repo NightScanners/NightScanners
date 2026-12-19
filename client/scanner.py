@@ -484,6 +484,13 @@ def run_camera(c,recorder,clock):
             stop.wait(max(0,1/target-(time.monotonic()-tick)))
     finally:storm.close();calibration.close();auto.close();cap.release()
 def main():
+    from common import SensorMonitor
+    from common import UltimateMonitor, SensorReporter
+    monitors=[]
+    for cls in (SensorMonitor,UltimateMonitor,SensorReporter):
+        try:
+            monitor=cls();monitor.start();monitors.append(monitor)
+        except Exception:pass # Optional hardware must never block the camera.
     recorder=ClipRecorder();clock=ClockMonitor()
     try:
         while not stop.is_set():
@@ -491,10 +498,16 @@ def main():
                 c=validate(config())
                 if not c["enabled"]:
                     (ROOT/"preview.jpg").unlink(missing_ok=True);status("waiting for setup");stop.wait(3);continue
+                if c.get("sensor_only"):
+                    (ROOT/"preview.jpg").unlink(missing_ok=True);status("sensor-only mode");stop.wait(3);continue
                 run_camera(c,recorder,clock)
             except Exception as e:
                 (ROOT/"preview.jpg").unlink(missing_ok=True);status("camera/setup error",detail=str(e)[:160]);stop.wait(5)
-    finally:clock.close();recorder.close()
+    finally:
+        for monitor in monitors:
+            try:monitor.close()
+            except Exception:pass
+        clock.close();recorder.close()
 
 if __name__=="__main__":main()
 
