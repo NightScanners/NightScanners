@@ -1,1 +1,1 @@
-NightScanners Android 0.1.11 (build 12). Display and reporting version now derive from the generated Android build version. Optional sensors and existing camera functionality unchanged. Website update layout constant and manifest lint fixed without changing camera permissions.
+NightScanners Android 0.1.12 (build 13). Correct dynamic version label and device heartbeat. Website updater declares Android network-state permission required for periodic jobs, and reports scheduling failures without crashing. Camera code unchanged; sensors remain disabled by default.

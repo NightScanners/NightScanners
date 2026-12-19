@@ -19,12 +19,15 @@ public final class UpdateJob extends JobService {
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("website_updates",MODE_PRIVATE);}
     static boolean enabled(Context c){return prefs(c).getBoolean("enabled",false)&&!ReleaseNotice.installedFromPlay(c);}
     static void status(Context c,String value){prefs(c).edit().putString("status",value).apply();}
-    static void schedule(Context c,boolean periodic){
+    static boolean schedule(Context c,boolean periodic){
+        try{
         JobInfo.Builder b=new JobInfo.Builder(periodic?PERIODIC:IMMEDIATE,new ComponentName(c,UpdateJob.class));
         b.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
         if(periodic)b.setPeriodic(6*60*60*1000L).setPersisted(true);else b.setMinimumLatency(0);
-        if(c.getSystemService(JobScheduler.class).schedule(b.build())!=JobScheduler.RESULT_SUCCESS)
-            throw new IllegalStateException("Android could not schedule updates");
+        if(c.getSystemService(JobScheduler.class).schedule(b.build())==JobScheduler.RESULT_SUCCESS)return true;
+        }catch(RuntimeException ignored){}
+        status(c,"Android could not schedule updates. Reopen Automatic updates and try again.");
+        return false;
     }
     @Override public boolean onStartJob(JobParameters params){
         new Thread(()->{boolean retry=false;

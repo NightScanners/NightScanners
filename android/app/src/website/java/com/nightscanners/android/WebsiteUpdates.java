@@ -32,7 +32,7 @@ public final class WebsiteUpdates extends Activity {
         Button retry=new Button(this);retry.setText("Check for update now");layout.addView(retry);
         retry.setOnClickListener(v->{if(!UpdateJob.enabled(this)){enable();return;}
             if(!getPackageManager().canRequestPackageInstalls()){enable();return;}
-            clearSession();UpdateJob.schedule(this,false);UpdateJob.status(this,"Checking for a signed release.");refresh();});
+            clearSession();if(UpdateJob.schedule(this,false))UpdateJob.status(this,"Checking for a signed release.");refresh();});
     }
     private void clearSession(){
         UpdateResult.confirmation=null;
@@ -49,8 +49,8 @@ public final class WebsiteUpdates extends Activity {
             return;
         }
         granting=false;UpdateJob.prefs(this).edit().putBoolean("enabled",true).commit();
-        UpdateJob.schedule(this,true);UpdateJob.schedule(this,false);
-        UpdateJob.status(this,"Automatic updates enabled.");
+        if(!UpdateJob.schedule(this,true)){UpdateJob.prefs(this).edit().putBoolean("enabled",false).apply();refresh();return;}
+        if(UpdateJob.schedule(this,false))UpdateJob.status(this,"Automatic updates enabled.");
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},1);
         refresh();
