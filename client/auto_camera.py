@@ -47,6 +47,30 @@ def daylight_exposure(value, minimum, maximum, step, mean, p95, sat):
         return min(maximum,max(minimum,value+step,value*1.35))
     return max(minimum,min(maximum,value))
 
+def lunar_glare_meter(gray):
+    """Exclude localized luminous glow from dusk/night metering, not raw evidence.
+    No claim that any bright blob is the Moon; it is a local glare fallback.
+    """
+    a=np.asarray(gray,dtype=np.uint8)
+    h,w=a.shape
+    raw=(float(a.mean()),float(np.percentile(a,95)),float((a>=250).mean()))
+    if min(h,w)<30 or float(np.median(a))>=70:return (*raw,None)
+    threshold=max(95.,float(np.median(a))+70.)
+    bright=(a>=threshold).astype(np.uint8)
+    if not 0<bright.mean()<.06:return (*raw,None)
+    n,labels,stats,centers=cv2.connectedComponentsWithStats(bright,8)
+    mask=np.zeros_like(bright)
+    for k in range(1,n):
+        x,y,ww,hh,area=map(int,stats[k])
+        if area<2 or area>h*w*.025 or max(ww,hh)>min(h,w)*.35:continue
+        if a[labels==k].max()<190:continue
+        cx,cy=map(int,np.round(centers[k]))
+        rad=max(5,round(min(h,w)*.10),2*max(ww,hh))
+        cv2.circle(mask,(cx,cy),min(rad,round(min(h,w)*.20)),1,-1)
+    if not mask.any() or mask.mean()>.25:return (*raw,None)
+    clean=a[mask==0]
+    return float(clean.mean()),float(np.percentile(clean,95)),float((clean>=250).mean()),mask
+
 def focus_point(frame):
     """Measure the concentration of a compact light source away from the edges."""
     h, w = frame.shape[:2]
@@ -209,9 +233,14 @@ class AutoCamera:
         g=cv2.cvtColor(cv2.resize(frame,(160,120),interpolation=cv2.INTER_AREA),cv2.COLOR_BGR2GRAY)
         mean=float(g.mean());p95=float(np.percentile(g,95));sat=float((g>=250).mean())
         sun=solar_altitude(datetime.datetime.now(datetime.timezone.utc),self.c.get("latitude"),self.c.get("longitude")) if utc_synced() else None
+        glare=None
+        if profile(sun,mean,p95,self.mode)!="day":
+            mean,p95,sat,glare=lunar_glare_meter(g)
         point = focus_point(frame) if self.c.get("night_focus") is None and profile(sun,mean,p95,self.mode) == "night" and now >= self.focus.retry and min(frame.shape[:2]) >= 64 else None
         points=single_sources(cv2.cvtColor(cv2.resize(frame,(480,360)),cv2.COLOR_BGR2GRAY)) if profile(sun,mean,p95,self.mode)=="night" else []
-        try:self.q.put_nowait((mean,p95,sat,sun,point,points))
+        if glare is not None:
+            points=[p for p in points if not glare[min(119,max(0,int((p[1]-1)/3))),min(159,max(0,int((p[0]-1)/3)))]]
+        try:self.q.put_nowait((mean,p95,sat,sun,point,points,0. if glare is None else float(glare.mean())))
         except queue.Full:pass
     def set(self,name,val,available,restoring=False):
         if (not self.active and not restoring) or name not in available:return False
@@ -225,7 +254,7 @@ class AutoCamera:
         return False
     def _work(self):
         while self.active:
-            try:mean,p95,sat,sun,point,points=self.q.get(timeout=1)
+            try:mean,p95,sat,sun,point,points,glare_fraction=self.q.get(timeout=1)
             except queue.Empty:continue
             try:
                 a=controls(self.device)
@@ -316,7 +345,7 @@ class AutoCamera:
                     self.last_change=time.monotonic()
                     a=controls(self.device)
                 self.state={"mode":desired,"daylight_manual_fallback":bool(self.day_manual),"mean":round(mean,2),"p95":round(p95,1),"saturated_fraction":round(sat,4),
-                            "sun_elevation":round(sun,2) if sun is not None else None,
+                            "sun_elevation":round(sun,2) if sun is not None else None,"moon_glare_fraction":round(glare_fraction,4),
                             "controls":{k:v.get("value") for k,v in a.items() if k in ("gain","auto_exposure","exposure_time_absolute","focus_absolute","focus_automatic_continuous","exposure_dynamic_framerate")},
                             "night_focus_state":self.focus.status if self.c.get("night_focus") is None else "manual"}
             except (OSError,ValueError,subprocess.SubprocessError):
