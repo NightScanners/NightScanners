@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import cv2
 import numpy as np
 from common import config,send,ROOT,atomic_json
-from star_extract import single_sources,extract_stars,gray_frame,coarse_scene,scene_changed,STACK_COUNT,STACK_INTERVAL,unsuitable_star_frame
+from star_extract import single_sources,extract_stars,gray_frame,coarse_scene,scene_changed,STACK_COUNT,STACK_INTERVAL,unsuitable_star_frame,foreground_mask,small_sky
 BURST_PERIOD = 360
 BURST_FRAMES = 12
 DEEP_BURST_FRAMES = 36
@@ -30,6 +30,7 @@ class Calibration:
         self.pending=queue.Queue(maxsize=1);self.solution=None;self.active=True
         self.status={"state":"waiting for stars"};self.dim=None;self.scene=None;self.reference=None;self.solve_reference=None;self.last_scene_check=0.;self.first_capture=None
         self.try_single=True
+        self.day_ref=None;self.day_at=0.;self.mask_attempt=0
         self.burst_due=0.
         self.last_burst=None
         self.fast_remaining=2
@@ -44,6 +45,10 @@ class Calibration:
         if not(c["share"] and c["token"] and c.get("auto_calibrate",True)):
             self.solution=None;self.frames=[];self.status={"state":"automatic calibration off"};return
         t=time.monotonic()
+        profile=camera_profile or {}
+        # Keep a small in-memory daytime reference, never publish it or alter evidence.
+        if profile.get("mode")=="day" and profile.get("mean",0)>70 and t-self.day_at>60:
+            self.day_ref=small_sky(gray_frame(raw));self.day_at=t
         h,w=raw.shape[:2]
         scale=min(1.,1280/w,960/h);width=round(w*scale);height=round(h*scale)
         if height<180 or width<240:
@@ -115,9 +120,18 @@ class Calibration:
             except queue.Empty:continue
             try:
                 if frames:
-                    stars,diagnostics=extract_stars(frames,diagnostics=True)
+                    self.mask_attempt+=1
+                    mask,mask_kind=None,"periodic full"
+                    if self.mask_attempt%3!=0:
+                        day=self.day_ref if 0<time.monotonic()-self.day_at<43200 else None
+                        mask,mask_kind=foreground_mask(frames[len(frames)//2],day)
+                    stars,diagnostics=extract_stars(frames,diagnostics=True,sky_mask=mask)
+                    if mask is not None and len(stars)<12:
+                        stars,diagnostics=extract_stars(frames,diagnostics=True)
+                        mask_kind+="; unfiltered fallback"
+                    diagnostics["foreground_mask"]=mask_kind
                     if self.active and key==self.key:
-                        self.last_burst=dict(frames=len(frames),points=len(stars),captured_at=body["captured_at"])
+                        self.last_burst=dict(frames=len(frames),points=len(stars),captured_at=body["captured_at"],foreground_mask=mask_kind,sky_mask_applied=diagnostics.get("sky_mask_applied",False))
                 else:
                     stars=body["stars"];diagnostics={"frames":1,"compact_candidates":len(stars)}
             except Exception:

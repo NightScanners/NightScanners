@@ -38,7 +38,42 @@ def bandpass(gray):
 def robust_noise(high):
     return max(.10,float(np.median(np.abs(high-np.median(high))))*1.4826)
 
-def extract_stars(frames,diagnostics=False):
+def validated_sky_mask(mask,shape):
+    if mask is None:return None
+    m=np.asarray(mask)
+    if m.ndim!=2 or min(m.shape)<8 or not np.isfinite(m).all():return None
+    if abs((m.shape[1]/m.shape[0])/(shape[1]/shape[0])-1)>.03:return None
+    m=cv2.resize((m>0).astype(np.uint8),(shape[1],shape[0]),interpolation=cv2.INTER_NEAREST)
+    m=cv2.erode(m,np.ones((9,9),np.uint8))
+    if not .15<=float(m.mean())<=.99:return None
+    return m.astype(bool)
+
+def small_sky(gray):
+    h,w=gray.shape
+    return cv2.resize(gray,(240,round(240*h/w)),interpolation=cv2.INTER_AREA).astype(np.float32)
+
+def sky_gradient(a):
+    g=np.abs(np.diff(a,axis=1,prepend=a[:,:1]))+np.abs(np.diff(a,axis=0,prepend=a[:1,:]))
+    return cv2.blur(g,(5,5))
+
+def foreground_mask(gray,day=None):
+    # Work on low-resolution sustained structure, not individual star peaks.
+    b=small_sky(gray)
+    if day is not None and day.shape==b.shape and np.percentile(day,75)>=90:
+        grad=sky_gradient(day)
+        smooth=(day>=max(70.,np.percentile(day,50)-35.))&(grad<max(8.,np.percentile(grad,55)*2.5))
+        clear=cv2.erode(smooth.astype(np.uint8),np.ones((5,5),np.uint8)).astype(bool)
+        frac=float(clear.mean());ng=sky_gradient(b);edge=ng>=max(2.,np.percentile(ng,90))
+        if .2<frac<.85 and edge.sum()>=30 and (edge&~clear).sum()/edge.sum()>=max(.65,1-frac+.12):
+            return clear,"day"
+    local=cv2.blur(sky_gradient(b),(9,9));bg=cv2.blur(b,(11,11))
+    blocked=(local>max(3.,np.median(local)*2.2,np.percentile(local,85)*.75))|(bg>max(42.,np.median(bg)+35.))
+    frac=float(blocked.mean())
+    if .02<=frac<=.55:
+        return ~blocked,"night"
+    return None,"none"
+
+def extract_stars(frames,diagnostics=False,sky_mask=None):
     if len(frames)<6:return ([],{"reason":"too few frames"}) if diagnostics else []
     gray=[gray_frame(f) for f in frames]
     half=len(gray)//2
@@ -46,7 +81,8 @@ def extract_stars(frames,diagnostics=False):
     stacked=(a+b)*.5
     ha,hb=bandpass(a),bandpass(b)
     high=(ha+hb)*.5
-    noise=robust_noise(high)
+    mask=validated_sky_mask(sky_mask,high.shape)
+    noise=robust_noise(high if mask is None else high[mask])
     # Local high-pass noise increases near trees, clouds and high-contrast edges.
     cap=np.minimum(np.abs(high),max(.8,noise*6))
     local=np.maximum(noise,cv2.GaussianBlur(cap,(0,0),8)*1.253)
@@ -55,6 +91,7 @@ def extract_stars(frames,diagnostics=False):
     # The point must exist independently in both halves of the stack.
     peaks &= (ha>np.maximum(.25,2.3*robust_noise(ha))) & (hb>np.maximum(.25,2.3*robust_noise(hb)))
     peaks[:7,:]=False;peaks[-7:,:]=False;peaks[:,:7]=False;peaks[:,-7:]=False
+    if mask is not None:peaks &= mask
     ys,xs=np.nonzero(peaks)
     scores=high[ys,xs]/local[ys,xs]
     order=np.argsort(scores)[::-1]
@@ -82,7 +119,7 @@ def extract_stars(frames,diagnostics=False):
         stars.append([round(x-4+mx+1,3),round(y-4+my+1,3),round(flux,3)])
         if len(stars)>=120:break
     stars.sort(key=lambda s:-s[2])
-    stats={"frames":len(gray),"mean":round(float(stacked.mean()),3),"noise":round(noise,3),"persistent_peaks":int(len(order)),"compact_candidates":len(stars)}
+    stats={"frames":len(gray),"mean":round(float(stacked.mean()),3),"noise":round(noise,3),"persistent_peaks":int(len(order)),"compact_candidates":len(stars),"sky_mask_applied":mask is not None}
     return (stars,stats) if diagnostics else stars
 
 
