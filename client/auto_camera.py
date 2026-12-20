@@ -39,6 +39,15 @@ def clamp(v,c):
     lo,hi=c.get("min",0),c.get("max",1)
     step=max(1,c.get("step",1))
     return max(lo,min(hi,lo+round((v-lo)/step)*step))
+def dark_sky_needs_photons(mean,p95,sat):
+    # Meter the clear, moon-excluded field. Do not increase if broad clipping exists.
+    return mean < 5.0 and p95 < 12.0 and sat <= .01
+
+def night_dark_exposure(control,mean,p95,sat):
+    if dark_sky_needs_photons(mean,p95,sat):
+        return clamp(control["max"],control)
+    return None
+
 def daylight_exposure(value, minimum, maximum, step, mean, p95, sat):
     """Bounded correction for clipped daylight images on supported cameras."""
     if sat>.08 or mean>180:
@@ -324,7 +333,11 @@ class AutoCamera:
                         probe=(desired=="night" and not self.focus.steps and not (sat>.06 or mean>110 or p95>245)
                                and (self.exposure.settings or self.exposure.best is not None or
                                     (ev==e["max"] and (not g or g.get("value")==g.get("max")))))
-                        if probe:ev=self.exposure.choose(e,points,time.monotonic())
+                        dark_target=night_dark_exposure(e,mean,p95,sat) if desired=="night" else None
+                        if dark_target is not None:
+                            self.exposure=NightExposure()
+                            ev=dark_target
+                        elif probe:ev=self.exposure.choose(e,points,time.monotonic())
                         elif sat>.06 or mean>110 or p95>245:ev=max(e["min"],ev*.65)
                         elif mean<26 and p95<110:ev=min(e["max"],max(ev+e.get("step",1),ev*1.6))
                         changed|=self.set("exposure_time_absolute",ev,a)

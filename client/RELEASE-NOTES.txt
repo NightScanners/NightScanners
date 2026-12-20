@@ -1,4 +1,1 @@
-NightScanners Pi 0.6.15-alpha
-Optional disabled-by-default local sensors, sensor-only mode and private numeric reporting. Website consent required. Existing camera pipeline unchanged. Optional hardware may need separate I2C setup and dependencies; external bridge instruments need their own acquisition software.
-
-0.6.16-alpha staging: localized lunar glare excluded from night/twilight metering and exposure-probe candidate scoring. Raw evidence unchanged.
+0.6.17-alpha: prefer the driver-supported longest shutter in very dark moon-excluded sky, avoid shorter calibration probes while dark; ordinary exposure protection retained.

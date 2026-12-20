@@ -379,7 +379,11 @@ def run_camera(c,recorder,clock):
             due=max(calibration.next_attempt,calibration.burst_due)
             if eligible and not calibration.frames and auto.bracket is None and received>=max(due,bracket_until) and not calibration.solution:
                 bracket_start=auto.state["controls"]["exposure_time_absolute"]
-                auto.bracket=(bracket_start,(1.,.5,.25)[exposure_index%3])
+                # Very dark sky: do not spend two thirds of calibration attempts
+                # on shorter exposures. The driver clamps every request.
+                dark=(auto.state.get("mean",255)<5 and auto.state.get("p95",255)<12
+                      and auto.state.get("saturated_fraction",1)<=.01)
+                auto.bracket=(bracket_start,(1.,1.25,1.5)[exposure_index%3] if dark else (1.,.5,.25)[exposure_index%3])
                 auto.last=0.
                 bracket_until=received+45
                 calibration.try_single=False
