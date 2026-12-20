@@ -51,6 +51,12 @@ final class RearCamera {
     private CameraCharacteristics selected; private String selectedId; private Size size;
     private long lastFrame; private int orientation;
     private Long exposure; private Integer iso;
+    private CaptureRequest.Builder repeatingBuilder;
+    private CameraCaptureSession.CaptureCallback repeatingCallback;
+    private long lastMeter;
+    private int exposureCompensation, previousMeterDirection=9;
+    private boolean adaptiveCompensationDisabled;
+
     RearCamera(Context c,int tier,Callback cb){context=c.getApplicationContext();resolutionTier=tier;callback=cb;}
     static boolean isRear(Integer facing){return facing!=null&&facing==CameraCharacteristics.LENS_FACING_BACK;}
     private static Size pickSize(CameraCharacteristics c,int tier){
@@ -138,12 +144,14 @@ final class RearCamera {
                             if(score<bestScore){bestScore=score;best=r;}
                         }
                         if(best!=null)b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,best);
-                        configured.setRepeatingRequest(b.build(),new CameraCaptureSession.CaptureCallback(){
+                        repeatingBuilder=b;
+                        repeatingCallback=new CameraCaptureSession.CaptureCallback(){
                             @Override public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest r,TotalCaptureResult result){
                                 exposure=result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
                                 iso=result.get(CaptureResult.SENSOR_SENSITIVITY);
                             }
-                        },handler);
+                        };
+                        configured.setRepeatingRequest(b.build(),repeatingCallback,handler);
                         callback.ready(selectedId,size.getWidth(),size.getHeight());
                     }catch(CameraAccessException|RuntimeException e){fail("Rear camera stream could not be configured.");}
                 }
@@ -177,10 +185,37 @@ final class RearCamera {
         }catch(IllegalStateException|IndexOutOfBoundsException e){if(active)fail("Rear camera frame format unavailable.");}
         catch(RuntimeException e){if(active)fail("Rear camera processing failed.");}
     }
+    private void updateMoonExposure(int direction){
+        if(!active||adaptiveCompensationDisabled||repeatingBuilder==null||session==null)return;
+        try{
+            Range<Integer> supported=selected.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+            android.util.Rational step=selected.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+            if(supported==null||step==null||supported.getLower().equals(supported.getUpper()))return;
+            // Two consistent measurements prevent oscillation on transient clouds/flashes.
+            if(direction!=previousMeterDirection){previousMeterDirection=direction;return;}
+            int next=MoonExposure.next(exposureCompensation,direction,supported.getLower(),supported.getUpper(),step.doubleValue());
+            if(next==exposureCompensation)return;
+            repeatingBuilder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,next);
+            session.setRepeatingRequest(repeatingBuilder.build(),repeatingCallback,handler);
+            exposureCompensation=next;
+            android.util.Log.i("NightScanners","Lunar glare exposure compensation requested: "+next);
+        }catch(CameraAccessException|RuntimeException e){
+            // Unsupported or rejected exposure adjustment must never end recording.
+            adaptiveCompensationDisabled=true;
+            try{repeatingBuilder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,exposureCompensation);}catch(RuntimeException ignored){}
+            android.util.Log.w("NightScanners","Moon metering unavailable; preserving current auto-exposure",e);
+        }
+    }
     private void processFrame(byte[] nv,int w,int h,int rot,long utc,long mono,Long exp,Integer sensitivity,long drops){
         if(!active)return;
         try{
             byte[] gray=Arrays.copyOf(nv,w*h);
+            if(mono-lastMeter>=15000){
+                lastMeter=mono;
+                int direction=MoonExposure.direction(gray,w,h);
+                Handler hnd=handler;
+                if(hnd!=null)hnd.post(()->updateMoonExposure(direction));
+            }
             YuvImage yuv=new YuvImage(nv,ImageFormat.NV21,w,h,null);
             ByteArrayOutputStream out=new ByteArrayOutputStream();
             int quality=82;byte[] jpg;

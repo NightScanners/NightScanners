@@ -1,1 +1,3 @@
 NightScanners Android 0.1.12 (build 13). Correct dynamic version label and device heartbeat. Website updater declares Android network-state permission required for periodic jobs, and reports scheduling failures without crashing. Camera code unchanged; sensors remain disabled by default.
+
+0.1.13 (code 14): Glare-aware local sky metering with bounded Camera2 exposure compensation, two-sample hysteresis, safe fallback without closing the camera session. Original media unchanged.
