@@ -228,6 +228,7 @@ class AutoCamera:
         self.c=c;self.device=c["device"];self.active=True;self.last=0.;self.mode=None
         self.q=queue.Queue(maxsize=1);self.state={"mode":"initializing"};self.last_change=0.;self.day_clipped=0;self.day_manual=False
         self.bracket=None;self.restore_exposure=None
+        self.last_format_query=0.;self.capture_format={}
         self.focus=NightFocus();self.exposure=NightExposure()
         self.thread=threading.Thread(target=self._work,daemon=True);self.thread.start()
     def close(self):
@@ -267,6 +268,15 @@ class AutoCamera:
             except queue.Empty:continue
             try:
                 a=controls(self.device)
+                # Read-only negotiated format / frame interval, collected off capture thread.
+                now=time.monotonic()
+                if now-self.last_format_query>300:
+                    self.last_format_query=now
+                    try:
+                        r=subprocess.run(["/usr/bin/v4l2-ctl","-d",self.device,"--get-parm","--get-fmt-video"],capture_output=True,text=True,timeout=4,check=True)
+                        self.capture_format={"driver_report":r.stdout[:1500]}
+                    except (OSError,ValueError,subprocess.SubprocessError):
+                        self.capture_format={"driver_report":"unavailable"}
                 desired=profile(sun,mean,p95,self.mode)
                 changed=False
                 if not self.active:break
@@ -360,7 +370,8 @@ class AutoCamera:
                 self.state={"mode":desired,"daylight_manual_fallback":bool(self.day_manual),"mean":round(mean,2),"p95":round(p95,1),"saturated_fraction":round(sat,4),
                             "sun_elevation":round(sun,2) if sun is not None else None,"moon_glare_fraction":round(glare_fraction,4),
                             "controls":{k:v.get("value") for k,v in a.items() if k in ("gain","auto_exposure","exposure_time_absolute","focus_absolute","focus_automatic_continuous","exposure_dynamic_framerate")},
-                            "night_focus_state":self.focus.status if self.c.get("night_focus") is None else "manual"}
+                            "night_focus_state":self.focus.status if self.c.get("night_focus") is None else "manual",
+                            "capture_format":self.capture_format,"exposure_supported_range":{k:a.get("exposure_time_absolute",{}).get(k) for k in ("min","max","step","value")}}
             except (OSError,ValueError,subprocess.SubprocessError):
                 self.state={"mode":"controls unavailable; preserving camera defaults"}
             finally:self.q.task_done()

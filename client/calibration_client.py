@@ -7,6 +7,7 @@ from star_extract import single_sources,extract_stars,gray_frame,coarse_scene,sc
 BURST_PERIOD = 360
 BURST_FRAMES = 12
 DEEP_BURST_FRAMES = 36
+FAINT_BURST_FRAMES = 72
 BURST_INTERVAL = .45
 
 def burst_target(profile,width,height):
@@ -15,7 +16,8 @@ def burst_target(profile,width,height):
     if (p.get("mode")=="night" and p.get("mean",255)<5 and p.get("p95",255)<12
             and p.get("saturated_fraction",1)<=.01):
         # Bound raw memory to about 45 MiB even at the largest supported star frame.
-        return max(BURST_FRAMES,min(DEEP_BURST_FRAMES,45*1024*1024//(width*height)))
+        target=FAINT_BURST_FRAMES if p.get("mean",255)<2 and p.get("p95",255)<5 else DEEP_BURST_FRAMES
+        return max(BURST_FRAMES,min(target,45*1024*1024//(width*height)))
     return BURST_FRAMES
 
 def new_frame(gray,seen):
@@ -125,9 +127,9 @@ class Calibration:
                     if self.mask_attempt%3!=0:
                         day=self.day_ref if 0<time.monotonic()-self.day_at<43200 else None
                         mask,mask_kind=foreground_mask(frames[len(frames)//2],day)
-                    stars,diagnostics=extract_stars(frames,diagnostics=True,sky_mask=mask)
+                    stars,diagnostics=extract_stars(frames,diagnostics=True,sky_mask=mask,faint=len(frames)>=48)
                     if mask is not None and len(stars)<12:
-                        stars,diagnostics=extract_stars(frames,diagnostics=True)
+                        stars,diagnostics=extract_stars(frames,diagnostics=True,faint=len(frames)>=48)
                         mask_kind+="; unfiltered fallback"
                     diagnostics["foreground_mask"]=mask_kind
                     if self.active and key==self.key:

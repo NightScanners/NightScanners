@@ -385,7 +385,7 @@ def run_camera(c,recorder,clock):
                       and auto.state.get("saturated_fraction",1)<=.01)
                 auto.bracket=(bracket_start,(1.,1.25,1.5)[exposure_index%3] if dark else (1.,.5,.25)[exposure_index%3])
                 auto.last=0.
-                bracket_until=received+(55 if dark else 45)
+                bracket_until=received+(85 if dark else 45)
                 calibration.try_single=False
             bracket=auto.bracket
             ready=(bracket is None or (auto.state.get("bracket_ready")==bracket and received-auto.last_change>=2))
@@ -480,7 +480,7 @@ def run_camera(c,recorder,clock):
                 profile.update(mean=round(float(gray.mean()),2),contrast=round(float(gray.std()),2),unchanged_seconds=min(86400,round(tick-unchanged_since,1)))
                 gaps=np.diff(list(receipt_window))
                 measured=(len(receipt_window)-1)/(receipt_window[-1]-receipt_window[0]) if len(receipt_window)>=2 and receipt_window[-1]>receipt_window[0] else 0.
-                profile.update(target_fps=target,measured_fps=round(min(120.,measured),2),
+                profile.update(capture_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),capture_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),negotiated_fps=round(cap.get(cv2.CAP_PROP_FPS),2),target_fps=target,measured_fps=round(min(120.,measured),2),
                                frame_gap_p95_ms=round(float(np.percentile(gaps,95))*1000,1) if len(gaps) else 0.,
                                late_frame_intervals=late_frames,frames_processed=frame_count,**recorder.snapshot())
                 status("scanning",camera=c["device"],events_this_session=count,short_events_this_session=short_count,recording=bool(event or short),calibration=calibration.snapshot(),camera_profile=profile,actual_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),actual_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))

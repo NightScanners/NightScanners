@@ -35,8 +35,8 @@ def clipped_mean(frames):
 def bandpass(gray):
     return cv2.GaussianBlur(gray,(0,0),.85)-cv2.GaussianBlur(gray,(0,0),3.8)
 
-def robust_noise(high):
-    return max(.10,float(np.median(np.abs(high-np.median(high))))*1.4826)
+def robust_noise(high,floor=.10):
+    return max(floor,float(np.median(np.abs(high-np.median(high))))*1.4826)
 
 def validated_sky_mask(mask,shape):
     if mask is None:return None
@@ -73,7 +73,7 @@ def foreground_mask(gray,day=None):
         return ~blocked,"night"
     return None,"none"
 
-def extract_stars(frames,diagnostics=False,sky_mask=None):
+def extract_stars(frames,diagnostics=False,sky_mask=None,faint=False):
     if len(frames)<6:return ([],{"reason":"too few frames"}) if diagnostics else []
     gray=[gray_frame(f) for f in frames]
     half=len(gray)//2
@@ -82,14 +82,18 @@ def extract_stars(frames,diagnostics=False,sky_mask=None):
     ha,hb=bandpass(a),bandpass(b)
     high=(ha+hb)*.5
     mask=validated_sky_mask(sky_mask,high.shape)
-    noise=robust_noise(high if mask is None else high[mask])
+    faint=bool(faint and len(gray)>=48)
+    floor=.045 if faint else .10
+    noise=robust_noise(high if mask is None else high[mask],floor)
     # Local high-pass noise increases near trees, clouds and high-contrast edges.
     cap=np.minimum(np.abs(high),max(.8,noise*6))
     local=np.maximum(noise,cv2.GaussianBlur(cap,(0,0),8)*1.253)
-    threshold=np.maximum(.45,4.5*local)
+    threshold=np.maximum(.20 if faint else .45,(5.2 if faint else 4.5)*local)
     peaks=(high>=threshold)&(high>=cv2.dilate(high,np.ones((5,5),np.uint8)))
     # The point must exist independently in both halves of the stack.
-    peaks &= (ha>np.maximum(.25,2.3*robust_noise(ha))) & (hb>np.maximum(.25,2.3*robust_noise(hb)))
+    half_floor=.13 if faint else .25
+    half_snr=2.8 if faint else 2.3
+    peaks &= (ha>np.maximum(half_floor,half_snr*robust_noise(ha,floor))) & (hb>np.maximum(half_floor,half_snr*robust_noise(hb,floor)))
     peaks[:7,:]=False;peaks[-7:,:]=False;peaks[:,:7]=False;peaks[:,-7:]=False
     if mask is not None:peaks &= mask
     ys,xs=np.nonzero(peaks)
@@ -106,7 +110,7 @@ def extract_stars(frames,diagnostics=False,sky_mask=None):
         weights=np.maximum(patch-bg,0)
         weights[((xx-4)**2+(yy-4)**2)>12]=0
         flux=float(weights.sum())
-        if flux<1.8:continue
+        if flux<(1.0 if faint else 1.8):continue
         peak=float(weights.max())
         # Reject isolated hot pixels and elongated/extended features.
         if peak/flux>.72:continue
@@ -119,7 +123,7 @@ def extract_stars(frames,diagnostics=False,sky_mask=None):
         stars.append([round(x-4+mx+1,3),round(y-4+my+1,3),round(flux,3)])
         if len(stars)>=120:break
     stars.sort(key=lambda s:-s[2])
-    stats={"frames":len(gray),"mean":round(float(stacked.mean()),3),"noise":round(noise,3),"persistent_peaks":int(len(order)),"compact_candidates":len(stars),"sky_mask_applied":mask is not None}
+    stats={"frames":len(gray),"mean":round(float(stacked.mean()),3),"noise":round(noise,3),"persistent_peaks":int(len(order)),"compact_candidates":len(stars),"sky_mask_applied":mask is not None,"faint_mode":faint}
     return (stars,stats) if diagnostics else stars
 
 
