@@ -1,1 +1,1 @@
-0.6.17-alpha: prefer the driver-supported longest shutter in very dark moon-excluded sky, avoid shorter calibration probes while dark; ordinary exposure protection retained.
+0.6.18-alpha: adaptive deep calibration stack in extremely dark sky, 36 unique frames (bounded memory), duplicate-frame rejection and extended calibration bracket. Ordinary scanning and recording unchanged.

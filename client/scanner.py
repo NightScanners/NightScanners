@@ -385,7 +385,7 @@ def run_camera(c,recorder,clock):
                       and auto.state.get("saturated_fraction",1)<=.01)
                 auto.bracket=(bracket_start,(1.,1.25,1.5)[exposure_index%3] if dark else (1.,.5,.25)[exposure_index%3])
                 auto.last=0.
-                bracket_until=received+45
+                bracket_until=received+(55 if dark else 45)
                 calibration.try_single=False
             bracket=auto.bracket
             ready=(bracket is None or (auto.state.get("bracket_ready")==bracket and received-auto.last_change>=2))

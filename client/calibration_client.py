@@ -6,7 +6,23 @@ from common import config,send,ROOT,atomic_json
 from star_extract import single_sources,extract_stars,gray_frame,coarse_scene,scene_changed,STACK_COUNT,STACK_INTERVAL,unsuitable_star_frame
 BURST_PERIOD = 360
 BURST_FRAMES = 12
+DEEP_BURST_FRAMES = 36
 BURST_INTERVAL = .45
+
+def burst_target(profile,width,height):
+    p=profile or {}
+    # Longer sample integration rather than a longer unverified hardware shutter.
+    if (p.get("mode")=="night" and p.get("mean",255)<5 and p.get("p95",255)<12
+            and p.get("saturated_fraction",1)<=.01):
+        # Bound raw memory to about 45 MiB even at the largest supported star frame.
+        return max(BURST_FRAMES,min(DEEP_BURST_FRAMES,45*1024*1024//(width*height)))
+    return BURST_FRAMES
+
+def new_frame(gray,seen):
+    fingerprint=hashlib.blake2s(gray.tobytes(),digest_size=16).digest()
+    if fingerprint in seen:return False
+    seen.add(fingerprint)
+    return True
 
 class Calibration:
     def __init__(self):
@@ -72,9 +88,14 @@ class Calibration:
             self.scene=small;self.first_capture=now
         if not self.frames:
             self.bracket_capture=bool((camera_profile or {}).get("bracket_ready"))
+            self.burst_target=burst_target(camera_profile,width,height)
+            self.burst_fingerprints=set()
+        # Repeated decoded frames provide no additional independent samples.
+        if not new_frame(gray,self.burst_fingerprints):
+            return
         self.frames.append(gray)
-        if len(self.frames)<BURST_FRAMES:
-            self.status={"state":"stacking sky frames","frames":len(self.frames),"target_frames":BURST_FRAMES};return
+        if len(self.frames)<self.burst_target:
+            self.status={"state":"stacking sky frames","frames":len(self.frames),"target_frames":self.burst_target};return
         captured=self.first_capture+(now-self.first_capture)/2
         frames,self.frames=self.frames,[]
         reference=self.scene
@@ -87,7 +108,7 @@ class Calibration:
         self.solve_reference=reference
         body=dict(width=width,height=height,camera_key=self.key,captured_at=captured.isoformat(),local_bracket=self.bracket_capture)
         self.pending.put_nowait((self.key,c["token"],body,frames,reference))
-        self.status={"state":"analyzing stacked sky frames","frames":STACK_COUNT}
+        self.status={"state":"analyzing stacked sky frames","frames":len(frames)}
     def _work(self):
         while self.active:
             try:key,token,body,frames,reference=self.pending.get(timeout=2)
