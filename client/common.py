@@ -4,8 +4,8 @@ ROOT=Path("/var/lib/nightscanners")
 CONFIG=ROOT/"config.json"
 STATUS=ROOT/"status.json"
 EVENTS=ROOT/"events"
-VERSION="0.6.20-alpha"
-DEFAULT={"sensor_upload":False,"sensor_only":False,"ultimate_modules":{},"air_quality_enabled":False,"sensors_enabled":False,"enabled":False,"device":"/dev/video0","width":640,"height":480,"fps":6,"fast_capture":True,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"preview_share":False,"clip_share":False,"media_epoch":"","media_started":0,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"auto_camera":True,"night_focus":None,"calibrated":False,"token":"","quota_mb":1024}
+VERSION="0.6.21-alpha"
+DEFAULT={"sensor_upload":False,"sensor_only":False,"ultimate_modules":{},"air_quality_enabled":False,"sensors_enabled":False,"enabled":False,"device":"/dev/video0","camera_format":"MJPG","width":640,"height":480,"fps":6,"fast_capture":True,"sensitivity":25,"azimuth":0.0,"elevation":60.0,"hfov":80.0,"roll":0.0,"share":False,"preview_share":False,"clip_share":False,"media_epoch":"","media_started":0,"enroll":False,"name":"","country":"","latitude":None,"longitude":None,"public_map":False,"claim":"","auto_calibrate":True,"auto_camera":True,"night_focus":None,"calibrated":False,"token":"","quota_mb":1024}
 def read_json(path,default=None):
     try:return json.loads(path.read_text())
     except (OSError,ValueError):return default
@@ -44,6 +44,7 @@ def validate(d):
         x=float(d[k])
         if not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid "+k)
         d[k]=int(x) if k in ("fps","sensitivity","quota_mb") else x
+    if d.get("camera_format") not in ("MJPG","YUYV"):raise ValueError("Invalid camera capture format.")
     if type(d.get("fast_capture")) is not bool:raise ValueError("Invalid fast capture preference.")
     if not d.get("enabled") or not d.get("share"):set_media_flags(d,False,False)
     if d.get("preview_share") or d.get("clip_share"):

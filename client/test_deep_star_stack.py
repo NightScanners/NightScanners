@@ -3,9 +3,12 @@ from star_extract import extract_stars
 from calibration_client import burst_target,new_frame
 p=dict(mode='night',mean=1.18,p95=3,saturated_fraction=0)
 assert burst_target(p,640,480)==72
-assert burst_target(dict(p,mean=3),640,480)==36
+assert burst_target(dict(p,mean=3),640,480)==72
 assert burst_target(p,1280,960)<=38
-assert burst_target(dict(p,mean=50),640,480)==12
+assert burst_target(dict(p,mean=50),640,480)==72
+assert burst_target(dict(p,mean=41.52,p95=76),640,480)==72
+assert burst_target(dict(p,mean=140),640,480)==12
+assert burst_target(dict(p,mode="day"),640,480)==12
 assert burst_target(dict(p,saturated_fraction=.1),640,480)==12
 seen=set();a=np.zeros((20,20),np.uint8)
 assert new_frame(a,seen) and not new_frame(a.copy(),seen)

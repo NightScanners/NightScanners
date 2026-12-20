@@ -13,11 +13,11 @@ BURST_INTERVAL = .45
 def burst_target(profile,width,height):
     p=profile or {}
     # Longer sample integration rather than a longer unverified hardware shutter.
-    if (p.get("mode")=="night" and p.get("mean",255)<5 and p.get("p95",255)<12
+    if (p.get("mode")=="night" and p.get("mean",255)<110 and p.get("p95",255)<245
             and p.get("saturated_fraction",1)<=.01):
-        # Bound raw memory to about 45 MiB even at the largest supported star frame.
-        target=FAINT_BURST_FRAMES if p.get("mean",255)<2 and p.get("p95",255)<5 else DEEP_BURST_FRAMES
-        return max(BURST_FRAMES,min(target,45*1024*1024//(width*height)))
+        # Gamma changes decoded brightness, not exposure time or photon count.
+        # Keep deep integration for unclipped night frames; cap raw memory.
+        return max(BURST_FRAMES,min(FAINT_BURST_FRAMES,45*1024*1024//(width*height)))
     return BURST_FRAMES
 
 def new_frame(gray,seen):

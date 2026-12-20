@@ -339,13 +339,30 @@ def encode_preview(source, fallback, night):
                 return True, encoded
     return cv2.imencode(".jpg", fallback, [cv2.IMWRITE_JPEG_QUALITY, 75])
 
-def run_camera(c,recorder,clock):
-    cap=cv2.VideoCapture(c["device"],cv2.CAP_V4L2)
-    if not cap.isOpened():cap.release();raise RuntimeError("camera not available")
-    cap.set(cv2.CAP_PROP_FOURCC,cv2.VideoWriter_fourcc(*"MJPG"))
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH,c["width"]);cap.set(cv2.CAP_PROP_FRAME_HEIGHT,c["height"])
+def open_camera(c,requested):
     target=capture_target(c)
-    cap.set(cv2.CAP_PROP_FPS,target);cap.set(cv2.CAP_PROP_BUFFERSIZE,1)
+    for fmt in (("YUYV","MJPG") if requested=="YUYV" else ("MJPG",)):
+        cap=cv2.VideoCapture(c["device"],cv2.CAP_V4L2)
+        try:
+            if not cap.isOpened():raise RuntimeError("camera not available")
+            fourcc=cv2.VideoWriter_fourcc(*fmt)
+            cap.set(cv2.CAP_PROP_FOURCC,fourcc)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH,c["width"]);cap.set(cv2.CAP_PROP_FRAME_HEIGHT,c["height"])
+            cap.set(cv2.CAP_PROP_FPS,min(target,10) if fmt=="YUYV" else target)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE,1)
+            if fmt=="YUYV":
+                if int(cap.get(cv2.CAP_PROP_FOURCC))!=fourcc:raise RuntimeError("YUYV not negotiated")
+                ok,probe=cap.read()
+                if not ok or probe is None or probe.ndim!=3:raise RuntimeError("YUYV frame unavailable")
+            return cap,fmt
+        except Exception:
+            cap.release()
+            if fmt=="MJPG":raise
+    raise RuntimeError("camera not available")
+
+def run_camera(c,recorder,clock,requested="MJPG"):
+    cap,active_format=open_camera(c,requested)
+    target=min(capture_target(c),10) if active_format=="YUYV" else capture_target(c)
     auto=AutoCamera(c)
     calibration=Calibration()
     exposure_index=0
@@ -381,7 +398,7 @@ def run_camera(c,recorder,clock):
                 bracket_start=auto.state["controls"]["exposure_time_absolute"]
                 # Very dark sky: do not spend two thirds of calibration attempts
                 # on shorter exposures. The driver clamps every request.
-                dark=(auto.state.get("mean",255)<5 and auto.state.get("p95",255)<12
+                dark=(auto.state.get("mean",255)<110 and auto.state.get("p95",255)<245
                       and auto.state.get("saturated_fraction",1)<=.01)
                 auto.bracket=(bracket_start,(1.,1.25,1.5)[exposure_index%3] if dark else (1.,.5,.25)[exposure_index%3])
                 auto.last=0.
@@ -480,7 +497,7 @@ def run_camera(c,recorder,clock):
                 profile.update(mean=round(float(gray.mean()),2),contrast=round(float(gray.std()),2),unchanged_seconds=min(86400,round(tick-unchanged_since,1)))
                 gaps=np.diff(list(receipt_window))
                 measured=(len(receipt_window)-1)/(receipt_window[-1]-receipt_window[0]) if len(receipt_window)>=2 and receipt_window[-1]>receipt_window[0] else 0.
-                profile.update(capture_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),capture_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),negotiated_fps=round(cap.get(cv2.CAP_PROP_FPS),2),target_fps=target,measured_fps=round(min(120.,measured),2),
+                profile.update(capture_fourcc=active_format,capture_requested=requested,capture_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),capture_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),negotiated_fps=round(cap.get(cv2.CAP_PROP_FPS),2),target_fps=target,measured_fps=round(min(120.,measured),2),
                                frame_gap_p95_ms=round(float(np.percentile(gaps,95))*1000,1) if len(gaps) else 0.,
                                late_frame_intervals=late_frames,frames_processed=frame_count,**recorder.snapshot())
                 status("scanning",camera=c["device"],events_this_session=count,short_events_this_session=short_count,recording=bool(event or short),calibration=calibration.snapshot(),camera_profile=profile,actual_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),actual_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
@@ -496,16 +513,22 @@ def main():
             monitor=cls();monitor.start();monitors.append(monitor)
         except Exception:pass # Optional hardware must never block the camera.
     recorder=ClipRecorder();clock=ClockMonitor()
+    failed_yuyv=None
     try:
         while not stop.is_set():
+            requested="MJPG"
             try:
                 c=validate(config())
                 if not c["enabled"]:
                     (ROOT/"preview.jpg").unlink(missing_ok=True);status("waiting for setup");stop.wait(3);continue
                 if c.get("sensor_only"):
                     (ROOT/"preview.jpg").unlink(missing_ok=True);status("sensor-only mode");stop.wait(3);continue
-                run_camera(c,recorder,clock)
+                requested=c.get("camera_format","MJPG")
+                if failed_yuyv is not None and c!=failed_yuyv:failed_yuyv=None
+                run_camera(c,recorder,clock,requested if failed_yuyv is None else "MJPG")
             except Exception as e:
+                # Runtime failure switches back to MJPG for this configuration.
+                if requested=="YUYV" and failed_yuyv is None:failed_yuyv=c
                 (ROOT/"preview.jpg").unlink(missing_ok=True);status("camera/setup error",detail=str(e)[:160]);stop.wait(5)
     finally:
         for monitor in monitors:
