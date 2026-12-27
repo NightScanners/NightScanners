@@ -39,7 +39,13 @@ def short_probe(gray,previous,background,threshold):
     import cv2
     if previous is None or background is None or gray.shape!=previous.shape or gray.shape!=background.shape:
         return None
-    if gray.ndim!=2 or gray.shape!=(240,320) or float(np.median(previous))>100:return None
+    if gray.ndim!=2 or gray.shape!=(240,320):return None
+    # A flash needs delta >=18 and a streak needs delta-median >=18
+    # with median >=-8. No accepted event is possible if max delta <10.
+    if gray.dtype==np.uint8 and previous.dtype==np.uint8:
+        if cv2.minMaxLoc(cv2.subtract(gray,previous))[1]<10:return None
+        if cv2.countNonZero(cv2.compare(previous,100,cv2.CMP_GT))>previous.size//2:return None
+    if float(np.median(previous))>100:return None
     a=gray.astype(np.float32);p=previous.astype(np.float32)
     base=p-background
     if abs(float(np.median(base)))>8 or float((np.abs(base)>15).mean())>.12:return None

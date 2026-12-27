@@ -360,6 +360,65 @@ def open_camera(c,requested):
             if fmt=="MJPG":raise
     raise RuntimeError("camera not available")
 
+class CapturePump:
+    """One camera reader, capped backlog; timestamps mark actual receipt."""
+    def __init__(self,cap):
+        self.cap=cap
+        self.q=queue.Queue(maxsize=3)
+        self.halt=threading.Event()
+        self.lock=threading.Lock()
+        self.receipts=collections.deque(maxlen=90)
+        self.read_times=collections.deque(maxlen=90)
+        self.drops=0;self.failures=0;self.total=0;self.error=None
+        self.thread=threading.Thread(target=self._run,name="nightscanners-camera-reader",daemon=True)
+    def start(self):self.thread.start()
+    def _run(self):
+        consecutive=0
+        try:
+            while not self.halt.is_set() and not stop.is_set():
+                started=time.monotonic()
+                ok,frame=self.cap.read()
+                received=time.monotonic()
+                if not ok or frame is None:
+                    consecutive+=1
+                    with self.lock:self.failures+=1
+                    if consecutive>=8:raise RuntimeError("camera disconnected or capture failed")
+                    self.halt.wait(.3);continue
+                consecutive=0;received_utc=utc()
+                with self.lock:
+                    self.receipts.append(received);self.read_times.append(received-started);self.total+=1
+                item=(received,received_utc,frame)
+                while not self.halt.is_set():
+                    try:self.q.put_nowait(item);break
+                    except queue.Full:
+                        try:self.q.get_nowait();self.q.task_done()
+                        except queue.Empty:continue
+                        with self.lock:self.drops+=1
+        except Exception as e:
+            self.error=str(e)[:160]
+        finally:
+            self.cap.release()
+    def get(self):
+        try:
+            item=self.q.get(timeout=.5);self.q.task_done();return item
+        except queue.Empty:
+            if self.error or not self.thread.is_alive():
+                raise RuntimeError(self.error or "camera reader ended")
+            return None
+    def snapshot(self):
+        with self.lock:
+            t=list(self.receipts);read=list(self.read_times)
+            fps=(len(t)-1)/(t[-1]-t[0]) if len(t)>=2 and t[-1]>t[0] else 0.
+            return dict(capture_receipt_fps=round(min(120.,fps),2),capture_queue_drops=self.drops,
+                        frames_received=self.total,capture_read_p95_ms=round(float(np.percentile(read,95))*1000,1) if read else 0.,
+                        capture_read_failures=self.failures)
+    def close(self):
+        self.halt.set()
+        self.thread.join(timeout=10)
+        # Never open another handle while a stuck driver still owns this one.
+        # systemd will restart the scanner process on exit.
+        if self.thread.is_alive():raise SystemExit("camera reader did not stop")
+
 def run_camera(c,recorder,clock,requested="MJPG"):
     cap,active_format=open_camera(c,requested)
     target=min(capture_target(c),10) if active_format=="YUYV" else capture_target(c)
@@ -373,20 +432,24 @@ def run_camera(c,recorder,clock,requested="MJPG"):
     receipt_window=collections.deque(maxlen=90);last_receipt=None;late_frames=0;frame_count=0
     start=time.monotonic();last_status=0;last_check=0;last_event=-100;hit=0;fail=0;count=0;last_digest=None;unchanged_since=start;previous_center=None
     previous_gray=None;short=None;last_short=-100.;short_count=0
+    capture_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH));capture_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    negotiated_fps=round(cap.get(cv2.CAP_PROP_FPS),2)
+    processing_times=collections.deque(maxlen=90);last_delivery=time.monotonic()
+    pump=CapturePump(cap)
+    pump.start()
     try:
         while not stop.is_set():
             tick=time.monotonic()
             if tick-last_check>3:
                 if config()!=c:break
                 last_check=tick
-            ok,frame=cap.read()
-            if not ok:
-                fail+=1
-                if fail>=8:raise RuntimeError("camera disconnected or capture failed")
-                stop.wait(.3);continue
-            fail=0
-            # Timestamp the receipt after the camera read, not before it.
-            received=time.monotonic();received_utc=utc()
+            item=pump.get()
+            if item is None:
+                if time.monotonic()-last_delivery>12:raise RuntimeError("camera reader timed out")
+                continue
+            last_delivery=time.monotonic()
+            received,received_utc,frame=item
+            processing_started=time.monotonic()
             if last_receipt is not None and received-last_receipt>2.5/target:late_frames+=1
             last_receipt=received;receipt_window.append(received);frame_count+=1
             eligible = (c.get("auto_camera",True) and c.get("auto_calibrate",True)
@@ -422,7 +485,7 @@ def run_camera(c,recorder,clock,requested="MJPG"):
                 auto.sample(frame,clock.synced)
             preview_source=frame if tick-last_status>2 else None
             aspect=frame.shape[1]/frame.shape[0]
-            frame=cv2.resize(frame,(640,480),interpolation=cv2.INTER_AREA)
+            if frame.shape[:2]!=(480,640):frame=cv2.resize(frame,(640,480),interpolation=cv2.INTER_AREA)
             rate=(len(receipt_window)-1)/(received-receipt_window[0]) if len(receipt_window)>1 and received>receipt_window[0] else target
             storm.sample(frame,received,ring,rate)
             gray=cv2.cvtColor(cv2.resize(frame,(320,240)),cv2.COLOR_BGR2GRAY)
@@ -459,7 +522,7 @@ def run_camera(c,recorder,clock,requested="MJPG"):
                     short={"frames":before+[(received,frame)],"start":received,"utc":received_utc,
                            "aspect":aspect,"info":candidate,"reference":previous_gray.copy() if candidate["hint"]=="flash_onset" else None}
                     last_short=received
-            previous_gray=gray.copy()
+            previous_gray=gray  # each loop creates a new, immutable grayscale frame
             center=motion(gray,bg,c["sensitivity"],night=night)
             if changed>.10 or time.monotonic()-auto.last_change<2.5:center=None
 
@@ -486,6 +549,7 @@ def run_camera(c,recorder,clock,requested="MJPG"):
             elif received-start>10 and received-last_event>12 and hit>=(3 if night else 2):
                 event={"frames":normal_preframes(ring,received)+[(received,frame)],"next_record":received+.125,"start":received,"utc":received_utc,"center":center,"aspect":aspect,"solution":calibration.event_solution(received_utc),"key":calibration.key,"samples":[[0.,round(center[0],2),round(center[1],2)]]}
             ring.append((received,frame))
+            processing_times.append(time.monotonic()-processing_started)
             if tick-last_status>2:
                 ok,buf=encode_preview(preview_source,frame,night)
                 if ok:
@@ -497,13 +561,15 @@ def run_camera(c,recorder,clock,requested="MJPG"):
                 profile.update(mean=round(float(gray.mean()),2),contrast=round(float(gray.std()),2),unchanged_seconds=min(86400,round(tick-unchanged_since,1)))
                 gaps=np.diff(list(receipt_window))
                 measured=(len(receipt_window)-1)/(receipt_window[-1]-receipt_window[0]) if len(receipt_window)>=2 and receipt_window[-1]>receipt_window[0] else 0.
-                profile.update(capture_fourcc=active_format,capture_requested=requested,capture_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),capture_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),negotiated_fps=round(cap.get(cv2.CAP_PROP_FPS),2),target_fps=target,measured_fps=round(min(120.,measured),2),
+                profile.update(capture_fourcc=active_format,capture_requested=requested,capture_width=capture_width,capture_height=capture_height,negotiated_fps=negotiated_fps,target_fps=target,measured_fps=round(min(120.,measured),2),
                                frame_gap_p95_ms=round(float(np.percentile(gaps,95))*1000,1) if len(gaps) else 0.,
-                               late_frame_intervals=late_frames,frames_processed=frame_count,**recorder.snapshot())
-                status("scanning",camera=c["device"],events_this_session=count,short_events_this_session=short_count,recording=bool(event or short),calibration=calibration.snapshot(),camera_profile=profile,actual_width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),actual_height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+                               late_frame_intervals=late_frames,frames_processed=frame_count,processing_p95_ms=round(float(np.percentile(processing_times,95))*1000,1),**pump.snapshot(),**recorder.snapshot())
+                status("scanning",camera=c["device"],events_this_session=count,short_events_this_session=short_count,recording=bool(event or short),calibration=calibration.snapshot(),camera_profile=profile,actual_width=capture_width,actual_height=capture_height)
                 last_status=tick
             stop.wait(max(0,1/target-(time.monotonic()-tick)))
-    finally:storm.close();calibration.close();auto.close();cap.release()
+    finally:
+        try:pump.close()
+        finally:storm.close();calibration.close();auto.close()
 def main():
     from common import SensorMonitor
     from common import UltimateMonitor, SensorReporter
