@@ -8,7 +8,8 @@ assert len(nodes)==1
 exec(compile(ast.Module(body=nodes,type_ignores=[]),'scanner.py','exec'))
 class Fake:
     def __init__(self,delay=.02,fail=False):self.n=0;self.released=0;self.delay=delay;self.fail=fail
-    def read(self):time.sleep(self.delay);self.n+=1;return (False,None) if self.fail else (True,np.full((4,4),self.n%256,np.uint8))
+    def grab(self):time.sleep(self.delay);self.n+=1;return not self.fail
+    def retrieve(self):return True,np.full((4,4),self.n%256,np.uint8)
     def release(self):self.released+=1
 # Slow consumer intentionally overruns. Queues never grow; timestamps ordered.
 c=Fake();p=CapturePump(c);p.start()

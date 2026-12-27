@@ -369,6 +369,7 @@ class CapturePump:
         self.lock=threading.Lock()
         self.receipts=collections.deque(maxlen=90)
         self.read_times=collections.deque(maxlen=90)
+        self.grab_times=collections.deque(maxlen=90);self.retrieve_times=collections.deque(maxlen=90)
         self.drops=0;self.failures=0;self.total=0;self.error=None
         self.thread=threading.Thread(target=self._run,name="nightscanners-camera-reader",daemon=True)
     def start(self):self.thread.start()
@@ -377,7 +378,11 @@ class CapturePump:
         try:
             while not self.halt.is_set() and not stop.is_set():
                 started=time.monotonic()
-                ok,frame=self.cap.read()
+                # OpenCV read is grab followed by retrieve. Keep existing
+                # receipt timestamps, additionally measure both stages.
+                grabbed_ok=self.cap.grab()
+                grabbed=time.monotonic()
+                ok,frame=self.cap.retrieve() if grabbed_ok else (False,None)
                 received=time.monotonic()
                 if not ok or frame is None:
                     consecutive+=1
@@ -387,6 +392,7 @@ class CapturePump:
                 consecutive=0;received_utc=utc()
                 with self.lock:
                     self.receipts.append(received);self.read_times.append(received-started);self.total+=1
+                    self.grab_times.append(grabbed-started);self.retrieve_times.append(received-grabbed)
                 item=(received,received_utc,frame)
                 while not self.halt.is_set():
                     try:self.q.put_nowait(item);break
@@ -411,6 +417,8 @@ class CapturePump:
             fps=(len(t)-1)/(t[-1]-t[0]) if len(t)>=2 and t[-1]>t[0] else 0.
             return dict(capture_receipt_fps=round(min(120.,fps),2),capture_queue_drops=self.drops,
                         frames_received=self.total,capture_read_p95_ms=round(float(np.percentile(read,95))*1000,1) if read else 0.,
+                        capture_grab_p95_ms=round(float(np.percentile(self.grab_times,95))*1000,1) if self.grab_times else 0.,
+                        capture_retrieve_p95_ms=round(float(np.percentile(self.retrieve_times,95))*1000,1) if self.retrieve_times else 0.,
                         capture_read_failures=self.failures)
     def close(self):
         self.halt.set()

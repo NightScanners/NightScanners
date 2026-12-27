@@ -1,5 +1,6 @@
 """Conservative, camera-supported automatic exposure. No guessed V4L2 controls."""
 import datetime,math,queue,re,subprocess,threading,time
+from pathlib import Path
 from star_extract import single_sources
 import cv2
 import numpy as np
@@ -35,6 +36,50 @@ def controls(device):
             m=re.match(r"\s*(\d+):\s*(.+)",line)
             if m and current is not None:current["menus"][int(m[1])]=m[2].lower()
     return out
+def advertised_rates(report,width,height):
+    """Only advertised MJPG/YUYV discrete rates for the configured dimensions."""
+    mode=None;size=None;out={}
+    for line in report[:64000].splitlines():
+        m=re.match(r"^\s*\[\d+\]\s*:\s*'([^']+)'",line)
+        if m:
+            mode=m[1];size=None;continue
+        m=re.match(r"^\s*Size:\s*Discrete\s+(\d+)x(\d+)",line)
+        if m:
+            size=tuple(map(int,m.groups()));continue
+        if re.match(r"^\s*Size:",line):
+            size=None;continue
+        m=re.match(r"^\s*Interval:\s*Discrete\s+[^()]+\((\d+(?:\.\d+)?)\s+fps\)",line)
+        if m and mode in ("MJPG","YUYV") and size==(width,height):
+            rate=float(m[1])
+            if 0.1<=rate<=240:out[mode]=max(out.get(mode,0),rate)
+    return out
+
+def usb_link_speed(device,sysroot=Path("/sys")):
+    """Read the USB speed for this V4L2 device, not identifiers or serials."""
+    try:
+        name=Path(device).resolve().name
+        if not re.fullmatch(r"video\d+",name):return None
+        dev=(sysroot/"class/video4linux"/name/"device").resolve(strict=True)
+        for p in (dev,*dev.parents):
+            if (p/"speed").is_file():
+                val=float((p/"speed").read_text()[:32].strip())
+                if math.isfinite(val) and 0.1<=val<=80000:return val
+    except (OSError,ValueError):pass
+    return None
+
+def hardware_diagnostics(device,width,height):
+    out={}
+    try:
+        r=subprocess.run(["/usr/bin/v4l2-ctl","-d",device,"--list-formats-ext"],capture_output=True,text=True,timeout=4,check=True)
+        rates=advertised_rates(r.stdout,width,height)
+        if rates:
+            out["camera_mode_width"]=width;out["camera_mode_height"]=height
+            for fmt,rate in rates.items():out["advertised_"+fmt.lower()+"_max_fps"]=rate
+    except (OSError,ValueError,subprocess.SubprocessError):pass
+    speed=usb_link_speed(device)
+    if speed is not None:out["camera_usb_speed_mbps"]=speed
+    return out
+
 def clamp(v,c):
     lo,hi=c.get("min",0),c.get("max",1)
     step=max(1,c.get("step",1))
@@ -228,7 +273,7 @@ class AutoCamera:
         self.c=c;self.device=c["device"];self.active=True;self.last=0.;self.mode=None
         self.q=queue.Queue(maxsize=1);self.state={"mode":"initializing"};self.last_change=0.;self.day_clipped=0;self.day_manual=False
         self.bracket=None;self.restore_exposure=None
-        self.last_format_query=0.;self.capture_format={}
+        self.last_format_query=0.;self.capture_format={};self.hardware_checked=False;self.hardware={}
         self.focus=NightFocus();self.exposure=NightExposure()
         self.thread=threading.Thread(target=self._work,daemon=True);self.thread.start()
     def close(self):
@@ -277,6 +322,9 @@ class AutoCamera:
                         self.capture_format={"driver_report":r.stdout[:1500]}
                     except (OSError,ValueError,subprocess.SubprocessError):
                         self.capture_format={"driver_report":"unavailable"}
+                if not self.hardware_checked:
+                    self.hardware_checked=True
+                    self.hardware=hardware_diagnostics(self.device,self.c["width"],self.c["height"])
                 desired=profile(sun,mean,p95,self.mode)
                 changed=False
                 if not self.active:break
@@ -371,7 +419,7 @@ class AutoCamera:
                             "sun_elevation":round(sun,2) if sun is not None else None,"moon_glare_fraction":round(glare_fraction,4),
                             "controls":{k:v.get("value") for k,v in a.items() if k in ("gain","auto_exposure","exposure_time_absolute","focus_absolute","focus_automatic_continuous","exposure_dynamic_framerate")},
                             "night_focus_state":self.focus.status if self.c.get("night_focus") is None else "manual",
-                            "capture_format":self.capture_format,"exposure_supported_range":{k:a.get("exposure_time_absolute",{}).get(k) for k in ("min","max","step","value")}}
+                            "capture_format":self.capture_format,**self.hardware,"exposure_supported_range":{k:a.get("exposure_time_absolute",{}).get(k) for k in ("min","max","step","value")}}
             except (OSError,ValueError,subprocess.SubprocessError):
                 self.state={"mode":"controls unavailable; preserving camera defaults"}
             finally:self.q.task_done()
